@@ -1,0 +1,47 @@
+# ---- CE8 build outputs ----
+build/
+*.obj
+*.exe
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.log
+*.txt.tmp
+
+# ---- CEF prebuilt package (download separately, see README) ----
+cef/
+cef_binary_*/
+libcef.dll
+libcef.lib
+libcef_dll_wrapper.exe
+cef_sandbox.lib
+*.pak
+*.bin
+*.dat
+*.dll
+
+# ---- IDE / OS ----
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+Thumbs.db
+desktop.ini
+
+# ---- runtime caches ----
+cache/
+**/cache/
+**/GPUCache/
+**/ShaderCache/
+**/Code Cache/
+**/Session Storage/
+**/Local Storage/
+**/Network/
+debug.log
+menu_debug.txt
+tab_debug.txt
+draw_debug.txt
+dis.txt
+*.tmp
