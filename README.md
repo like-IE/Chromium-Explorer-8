@@ -4,6 +4,11 @@
 
 Chromium Explorer 8 (**CE8**) is an IE8-style browser shell running on a **precompiled CEF (Chromium Embedded Framework) package**. It recreates the classic IE8 chrome — menu bar, toolbar, address bar, favourites bar, tab strip, command bar and status bar — in native Win32, with a CEF browser for the page area.
 
+> **项目状态公告**
+>
+> 此项目因某些原因，已无限期停止更新，目前我们还不知道什么时候能够继续更新。
+
+
 ## Features
 
 - IE8-style native Win32 window: menu bar, toolbar, address bar, favourites bar, tab strip, command bar, status bar
