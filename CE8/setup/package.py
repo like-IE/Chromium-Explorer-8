@@ -27,6 +27,24 @@ BROWSER = {'cexplore.exe', 'ce8_engine.dll', 'content_shell.pak', 'icudtl.dat',
            'dbghelp.dll', 'dbgcore.dll', 'dxil.dll', 'dxcompiler.dll',
            'libEGL.dll', 'libGLESv2.dll', 'd3dcompiler_47.dll', 'vulkan-1.dll',
            'vk_swiftshader.dll', 'vk_swiftshader_icd.json'}
+# The SDK's debugger DLLs import CRT API sets. Keep the complete x64
+# redistributable together, including the core API sets used by ucrtbase.
+UCRT_REDIR = 'Redist/10.0.26100.0/ucrt/DLLs/x64'
+UCRT = frozenset(
+    {'ucrtbase.dll'} |
+    {'api-ms-win-crt-' + part + '-l1-1-0.dll' for part in (
+        'conio', 'convert', 'environment', 'filesystem', 'heap', 'locale', 'math',
+        'multibyte', 'private', 'process', 'runtime', 'stdio', 'string', 'time', 'utility')} |
+    {'api-ms-win-core-' + part + '.dll' for part in (
+        'console-l1-1-0', 'console-l1-2-0', 'datetime-l1-1-0', 'debug-l1-1-0',
+        'errorhandling-l1-1-0', 'fibers-l1-1-0', 'fibers-l1-1-1', 'file-l1-1-0',
+        'file-l1-2-0', 'file-l2-1-0', 'handle-l1-1-0', 'heap-l1-1-0',
+        'interlocked-l1-1-0', 'kernel32-legacy-l1-1-1', 'libraryloader-l1-1-0',
+        'localization-l1-2-0', 'memory-l1-1-0', 'namedpipe-l1-1-0',
+        'processenvironment-l1-1-0', 'processthreads-l1-1-0', 'processthreads-l1-1-1',
+        'profile-l1-1-0', 'rtlsupport-l1-1-0', 'string-l1-1-0', 'synch-l1-1-0',
+        'synch-l1-2-0', 'sysinfo-l1-1-0', 'sysinfo-l1-2-0', 'timezone-l1-1-0',
+        'util-l1-1-0')})
 # content_shell is testonly. GN reports the test harness, debug symbols and
 # DevTools inputs as well as the files needed by an installed browser. Keep
 # these exceptions separate from the positive list of files we may open.
@@ -37,7 +55,7 @@ BUILD_ONLY = {'content_shell.pak.info', 'test_trace_processor.dll',
               'VkLayer_khronos_validation.dll', 'VkICD_mock_icd.dll',
               'angledata/VkLayer_khronos_validation.json', 'angledata/VkICD_mock_icd.json'}
 ICONS = {'icons/' + p.name for p in (HERE.parent / 'icons').glob('*.png')}
-REQUIRED = BROWSER | ICONS | {NOTICE, 'icons/ce.png',
+REQUIRED = BROWSER | UCRT | ICONS | {NOTICE, 'icons/ce.png',
             'abdm/lib/abdm-core.jar', 'abdm/lib/ce8-worker.jar',
             'abdm/lib/LICENSE-ABDM', 'abdm/jre/bin/java.exe', 'abdm/jre/lib/modules',
             'abdm/jre/legal/java.base/LICENSE', 'abdm/THIRD-PARTY.txt',
@@ -80,6 +98,30 @@ def local(root, name):
     return path
 
 
+def ucrt_files(sdk=None):
+    """Read only the reviewed SDK redistributable, independent of GN and Java."""
+    if sdk is None:
+        vs = Path(os.environ.get('CE8_VS_ROOT', r'F:\VS2022'))
+        sdk = os.environ.get('CE8_WINDOWS_SDK', vs / 'Windows Kits/10')
+    folder = local(Path(sdk).absolute(), UCRT_REDIR)
+    if not folder.is_dir():
+        raise ValueError('Missing Windows SDK x64 UCRT directory: ' + UCRT_REDIR)
+    entries = {p.name for p in folder.iterdir()}
+    if entries - UCRT:
+        raise ValueError('Unexpected entry in Windows SDK x64 UCRT directory')
+    if UCRT - entries:
+        raise ValueError('Missing UCRT files: ' + ', '.join(sorted(UCRT - entries)))
+    files = {}
+    for name in sorted(UCRT):
+        path = local(folder, name)
+        if not path.is_file() or not path.stat().st_size:
+            raise ValueError('Missing or empty UCRT file: ' + name)
+        if path.stat().st_nlink > 1:
+            raise ValueError('Unexpected UCRT hard link: ' + name)
+        files[name] = path
+    return files
+
+
 def browser_files(lines):
     """Review GN output without dereferencing any path, even on a partial build."""
     selected = set()
@@ -111,6 +153,7 @@ def runtime(root):
     manifest = local(root, 'cexplore.runtime_deps')
     names = browser_files(manifest.read_text(encoding='utf8').splitlines())
     files = {name: local(root, name) for name in names}
+    files.update(ucrt_files())
     # These files are staged separately. Stale icons and unlisted locale packs
     # from other builds must not enter a clean installer.
     for name in ICONS | {NOTICE}:

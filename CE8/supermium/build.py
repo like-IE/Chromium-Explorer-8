@@ -325,16 +325,148 @@ def stage_abdm():
     (target / manifest).write_text('\n'.join(rows) + '\n', encoding='utf8')
 
 
+# In this pinned graph several BUILD.gn files wrap a different source tree.
+# Match complete paths before Chromium groups all third_party/gn/* together.
+# A new sibling must go through the normal metadata check.
+NOTICE_ALIASES = {
+    'base/BUILD.gn': 'base/third_party/nspr',
+    # Chromium omits the buildtools wrapper. Both CE8 binaries link libc++.
+    'buildtools/third_party/libc++/BUILD.gn': 'third_party/libc++',
+    'net/BUILD.gn': 'net/third_party/mozilla_win',
+    'skia/BUILD.gn': 'third_party/skia',
+    'third_party/crashpad/crashpad/third_party/zlib/BUILD.gn': 'third_party/zlib',
+    'third_party/perfetto/protos/third_party/pprof/BUILD.gn': 'third_party/perfetto',
+    'third_party/perfetto/protos/third_party/simpleperf/BUILD.gn': 'third_party/perfetto',
+    'third_party/rust/temporal_capi/BUILD.gn': 'third_party/rust/temporal_capi/v0_1',
+    # //url compiles Mozilla's url_parse.cc without a separate GN target.
+    'url/BUILD.gn': 'url/third_party/mozilla',
+}
+DXC = 'third_party/dawn/third_party/dxc/'
+REACTOR = 'third_party/swiftshader/src/Reactor/BUILD.gn'
+SWIFT_DEPS = 'third_party/swiftshader/third_party/'
+CATAPULT = 'third_party/catapult/'
+TRACE_DEPS = CATAPULT + 'tracing/third_party/'
+# These sources and headers are compiled inside another target. Collect
+# their notices in addition to the parent target's own metadata.
+NESTED_NOTICES = {
+    'third_party/protobuf/BUILD.gn': (
+        ('utf8_range', 'third_party/protobuf/third_party/utf8_range/LICENSE'),
+    ),
+    'v8/BUILD.gn': (
+        ('rapidhash (V8)', 'v8/third_party/rapidhash-v8/LICENSE'),
+        ('SipHash (V8)', 'v8/third_party/siphash/LICENSE'),
+        ('UTF-8 decoder (V8)', 'v8/third_party/utf8-decoder/LICENSE'),
+    ),
+}
+# generate_about_tracing flattens the viewer into content resources. These
+# scripts are in the pinned viewer's load sequence, even the ones marked
+# "Shipped: no" in Catapult's metadata. They have no separate GN targets.
+TRACE_NOTICES = (
+    ('Catapult tracing', CATAPULT + 'LICENSE', CATAPULT + 'tracing/LICENSE'),
+    ('Polymer (Catapult)', CATAPULT + 'third_party/polymer/LICENSE.polymer',
+     CATAPULT + 'third_party/polymer/components/polymer/LICENSE.txt'),
+    ('D3 (Catapult)', TRACE_DEPS + 'd3/LICENSE'),
+    ('gl-matrix (Catapult)', TRACE_DEPS + 'gl-matrix/LICENSE.md'),
+    ('jpeg-js (Catapult)', TRACE_DEPS + 'jpeg-js/LICENSE'),
+    ('JSZip (Catapult)', TRACE_DEPS + 'jszip/LICENSE.markdown'),
+    ('Oboe (Catapult)', TRACE_DEPS + 'oboe/LICENCE'),
+    ('Pako (Catapult)', TRACE_DEPS + 'pako/LICENSE'),
+)
+# These upstream subprojects have license texts but no usable README.chromium.
+# The Open Screen URL target forwards to //url. The protocol definitions and
+# DevTools client variations also use the Chromium root license.
+NOTICE_FILES = {
+    'third_party/openscreen/src/third_party/googleurl/BUILD.gn':
+        ('Chromium URL', 'LICENSE'),
+    'third_party/perfetto/protos/third_party/chromium/BUILD.gn':
+        ('Chromium tracing protos', 'LICENSE'),
+    'third_party/devtools-frontend/src/front_end/third_party/chromium/client-variations/BUILD.gn':
+        ('Chromium client variations', 'LICENSE', 'third_party/devtools-frontend/src/LICENSE'),
+    'third_party/dawn/third_party/gn/dxc/BUILD.gn':
+        ('DirectX Shader Compiler', DXC + 'LICENSE.TXT', DXC + 'ThirdPartyNotices.txt'),
+    'third_party/swiftshader/third_party/marl/BUILD.gn':
+        ('Marl', 'third_party/swiftshader/third_party/marl/LICENSE'),
+}
+
+
+def trace_source_notices():
+    # These attributions are embedded in the scripts, outside LICENSE files.
+    deps = SRC / TRACE_DEPS
+    ranks = (deps / 'mannwhitneyu/mannwhitneyu.js').read_text(encoding='utf8')
+    credits = sorted(set(re.findall(r'The MIT License, Copyright \(c\) [^\n]+', ranks)))
+    require(len(credits) == 2, 'Review Catapult Mann-Whitney attributions')
+    # Use only the standard MIT terms, without the project's own attribution.
+    terms = (HERE.parents[1] / 'LICENSE').read_text(encoding='utf8')
+    _, start, body = terms.partition('Permission is hereby granted, free of charge')
+    require(start and 'THE SOFTWARE IS PROVIDED' in body, 'Missing MIT terms')
+    jpeg = (deps / 'jpeg-js/jpeg-js-decoder.js').read_text(encoding='utf8')
+    decoder = re.search(r'/\*\s*(Copyright 2011 notmasteryet[^*]+)\*/', jpeg)
+    require(decoder and 'Apache License, Version 2.0' in decoder[1],
+            'Review Catapult JPEG decoder attribution')
+    return '\n'.join(['-' * 20, 'Mann-Whitney U Test (Catapult)', '-' * 20,
+                      *credits, start + body, '-' * 20, 'JPEG decoder (Catapult)',
+                      '-' * 20, decoder[1].strip()])
+
+
+def subzero_regex_notices():
+    # LLVM's license lists COPYRIGHT.regex, but this subset keeps the original
+    # OpenBSD notices in the sources. The public header, regex implementation
+    # and strlcpy have three distinct notices. Never include the source bodies.
+    support = SRC / SWIFT_DEPS / 'llvm-subzero/lib/Support'
+    notices = []
+    for name in ('regex_impl.h', 'regcomp.c', 'regstrlcpy.c'):
+        source = support / name
+        require(source.is_file(), 'Missing OpenBSD notice source: ' + name)
+        header, end, _ = source.read_text(encoding='utf8').partition('*/')
+        require(header.startswith('/*') and end and 'OpenBSD' in header and
+                'Copyright' in header and 'THIS SOFTWARE' in header.upper(),
+                'Incomplete OpenBSD notice: ' + name)
+        notices.append(header + end)
+    return '\n'.join(['-' * 20, 'OpenBSD (LLVM Subzero)', '-' * 20, *notices])
+
+
 def chromium_notices(licenses, buildfiles):
     # Use the pinned checkout's parser, including its Rust mappings, exclusion
     # list and special cases. Its generic license_file command can silently
     # omit missing metadata, and its default GN root does not include CE8.
     root = str(SRC)
-    dirs = licenses.GetThirdPartyDepsFromGNDepsOutput(root, buildfiles)
+    normal = []
+    aliases = set()
+    extra = set()
+    embedded = set()
+    for name in buildfiles:
+        relative = Path(os.path.relpath(name, root)).as_posix()
+        extra.update(NESTED_NOTICES.get(relative, ()))
+        if relative == 'third_party/angle/BUILD.gn':
+            aliases.add(os.path.normpath('third_party/angle/src/common/third_party/xxhash'))
+        if relative == REACTOR:
+            # The pinned x64 Reactor compiles both sets of sources directly.
+            # Keep Reactor in normal so SwiftShader itself is still included.
+            embedded.add(subzero_regex_notices)
+            extra.add(('Subzero', SWIFT_DEPS + 'subzero/LICENSE.TXT'))
+            extra.add(('LLVM (Subzero)', SWIFT_DEPS + 'llvm-subzero/LICENSE.TXT'))
+        require(relative != SWIFT_DEPS + 'llvm-10.0/BUILD.gn',
+                'Review SwiftShader LLVM 10 licenses before switching backends')
+        if relative == CATAPULT + 'tracing/BUILD.gn':
+            extra.update(TRACE_NOTICES)
+            embedded.add(trace_source_notices)
+        elif relative in NOTICE_ALIASES:
+            aliases.add(os.path.normpath(NOTICE_ALIASES[relative]))
+        elif relative in NOTICE_FILES:
+            extra.add(NOTICE_FILES[relative])
+        else:
+            normal.append(name)
+    dirs = licenses.GetThirdPartyDepsFromGNDepsOutput(root, normal)
+    dirs.update(aliases)
     require(os.path.normpath('third_party/blink') in dirs, 'Missing Blink in CE8 dependency graph')
     # v8 itself and its bundled notices live outside third_party/.
     dirs.update(p for p in licenses.ADDITIONAL_PATHS if Path(p).parts[0] == 'v8')
     rows = []
+    for name, *paths in sorted(extra):
+        for path in paths:
+            file = SRC / path
+            require(file.is_file() and file.stat().st_size, 'Missing license file for ' + name)
+        rows.append({'Name': name, 'License File': paths})
     for folder in sorted(dirs):
         try:
             entries, errors = licenses.ParseDir(folder, root, require_license_file=True)
@@ -349,7 +481,11 @@ def chromium_notices(licenses, buildfiles):
     require(rows, 'Missing shipped Chromium licenses')
     rows.sort(key=lambda m: m['Name'].casefold())
     # The root Supermium LICENSE is packaged separately.
-    return licenses.GenerateNoticeFilePlainText(rows, root)
+    content = licenses.GenerateNoticeFilePlainText(rows, root)
+    require(content.strip(), 'Missing Chromium third-party notices')
+    for source_notices in sorted(embedded, key=lambda fn: fn.__name__):
+        content += '\n' + source_notices()
+    return content
 
 
 def stage_notices():
@@ -364,7 +500,6 @@ def stage_notices():
         content = chromium_notices(licenses, buildfiles)
     finally:
         sys.path.remove(str(SRC / 'tools/licenses'))
-    require(content.strip(), 'Missing Chromium third-party notices')
     with tempfile.TemporaryDirectory(dir=OUT) as work:
         tmp = Path(work) / NOTICES
         tmp.write_text(content, encoding='utf8')
@@ -385,13 +520,15 @@ def ninja_jobs(jobs):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('step', choices=['tools', 'sync', 'stage', 'check', 'gen', 'build', 'notices'])
+    parser.add_argument('step', choices=['tools', 'sync', 'stage', 'check', 'gen', 'build',
+                                         'compile', 'notices'])
     parser.add_argument('-j', type=int, help='Parallel jobs (CE8_NINJA_JOBS overrides build only)')
     args = parser.parse_args()
+    compiling = args.step in ('build', 'compile')
     if args.j is None:
-        args.j = (os.cpu_count() or 1) if args.step == 'build' else 2
+        args.j = (os.cpu_count() or 1) if compiling else 2
     require(args.j > 0, 'Use at least one build job')
-    if args.step == 'build':
+    if compiling:
         args.j = ninja_jobs(args.j)
     configure()
     verify_tree()
@@ -411,10 +548,15 @@ def main():
     if args.step == 'notices':
         stage_notices()
         return
-    stage()
-    run([GN, 'gen', 'out/CE8', '--root-target=' + ROOT_TARGET,
-         '--script-executable=' + sys.executable])
-    if args.step == 'build':
+    if args.step == 'compile':
+        # CI already generated and checked this graph in the preceding step.
+        for name in ('build.ninja', 'cexplore.runtime_deps', NOTICES):
+            require((OUT / name).is_file(), 'Run the generate step first: missing ' + name)
+    else:
+        stage()
+        run([GN, 'gen', 'out/CE8', '--root-target=' + ROOT_TARGET,
+             '--script-executable=' + sys.executable])
+    if compiling:
         stage_abdm()
         print(f'Ninja -j {args.j}', flush=True)
         run([NINJA, '-C', 'out/CE8', '-j', args.j, 'ce8:cexplore'])

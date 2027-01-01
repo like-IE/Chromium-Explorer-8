@@ -14,13 +14,19 @@ Development has resumed. CE8 pairs a native Win32 shell with a pinned Supermium 
 
 ## GitHub Actions
 
-在 [CE8 Windows x64](https://github.com/like-IE/Chromium-Explorer-8/actions/workflows/ce8-windows.yml) 选择 main 分支，点击 **Run workflow**。工作流只允许手动触发，GitHub 令牌仅能读取代码。构建结果和磁盘预检见任务日志与摘要。
+在 [CE8 Windows x64](https://github.com/like-IE/Chromium-Explorer-8/actions/workflows/ce8-windows.yml) 选择 main 分支，点击 **Run workflow**。工作流只允许手动触发，仓库内容权限为只读。构建结果和磁盘预检见任务日志与摘要。
 
 | 选项 | 运行环境 | 验证范围 |
 | --- | --- | --- |
 | `auto` | GitHub 标准 Windows 2022 | 先编译组件。临时盘起始可用空间达到 105 GiB 时，进一步尝试完整内核构建 |
 | `components` | GitHub 标准 Windows 2022 | 编译外壳、安装向导、下载窗口、ABDM 核心和 Worker，运行原生测试、回环下载和构建脚本测试 |
 | `dedicated` | 带有 `self-hosted`、`Windows`、`X64`、`ce8-supermium` 标签的专用机 | 编译组件及 Supermium，生成第三方声明，制作并验证离线安装 EXE |
+
+完整构建会依次显示工具链准备、依赖同步、GN 生成与清单检查、Ninja 编译、打包和离线验证。编译阶段由 [ninja_progress.py](CE8/ninja_progress.py) 调用 GitHub CLI，在当前提交下创建一个名为 **CE8 Ninja progress** 的中性检查项。工作流为此申请 `checks: write`。专用机需在 PATH 中提供 `gh` 才能上报。缺少工具、权限不足或网络失败时，编译继续，最终结果以 **build** 作业为准。
+
+完整编译前，工作流先单独调用 Ninja 串行生成 DevTools Recorder 的 injected.generated.js。此步骤使用内核自带的 Node、Rollup WASM 和 Terser，启用显式 WASM 边界检查，检查生成文件的入口和 JavaScript 语法。失败时如已有输入，会在临时目录单独运行 Rollup 以记录退出码，原步骤仍然失败。后续 Ninja 复用成功生成的文件，进度以剩余任务数为准。
+
+首次收到计数后立即上报，有新进度时约每 30 秒更新一次，编译退出时再尝试报告最后一条。检查项按运行编号和重跑次数区分，仅包含构建标识、时间和任务计数。Ninja 任务包含生成文件、编译和链接，达到总数之后还要等待后续验证。编译器输出仍在原作业日志中。
 
 标准任务有[时间和资源限制](https://docs.github.com/en/actions/reference/limits)。组件测试会读取固定提交的内核版本和 PE 解析工具，使用模拟内核检查外壳启动。只有完整任务才会链接 ce8_engine.dll。工作流不自动发布或上传二进制文件。
 

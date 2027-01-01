@@ -16,6 +16,11 @@ from abdm import jre
 from supermium import build as engine
 
 ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / 'setup'))
+import package
+sys.path.pop(0)
+
+INSTALLER = ROOT / 'build/setup/CE8-Offline-Supermium144-x64.exe'
 UPSTREAM = 'https://github.com/win32ss/supermium.git'
 DEPOT_REVISION = '5155865cca5e79641f6f1c731279a428e2aa1b63'
 # The hosted component job only needs this reader, not a Chromium checkout.
@@ -112,33 +117,116 @@ def download_engine():
     jre.build(False)
 
 
-def full_engine():
+def prepare_engine():
     free = shutil.disk_usage(engine.DOWNLOADS).free // 2**30
     require(free >= 100, f'Only {free} GiB free. A clean Supermium build needs at least 100 GiB.')
-    os.environ.update(DEPOT_TOOLS_UPDATE='0', DEPOT_TOOLS_WIN_TOOLCHAIN='0',
-                      DEPOT_TOOLS_METRICS='0', GIT_TERMINAL_PROMPT='0')
+    # These files are consumed by vs_toolchain, ANGLE, Dawn and the packager.
+    # Check the host before downloading the Chromium source tree.
+    required = [engine.VCVARS, engine.VS_ROOT / 'DIA SDK/bin/amd64/msdia140.dll',
+                engine.SDK / 'Debuggers/x64/dbghelp.dll', engine.SDK / 'Debuggers/x64/dbgcore.dll',
+                engine.SDK / 'Redist/D3D/x64/d3dcompiler_47.dll',
+                engine.SDK / 'bin/10.0.26100.0/x64/dxil.dll']
+    missing = [str(p) for p in required if not p.is_file() or not p.stat().st_size]
+    require(not missing, 'Missing Windows build inputs:\n' + '\n'.join(missing))
+    package.ucrt_files(engine.SDK)
     checkout(engine.DEPOT, 'https://chromium.googlesource.com/chromium/tools/depot_tools.git',
              DEPOT_REVISION)
-    os.environ['PATH'] = str(engine.DEPOT) + os.pathsep + os.environ['PATH']
     cmd = [os.environ['COMSPEC'], '/d', '/c']
     for script in ('cipd_bin_setup.bat', 'bootstrap/win_tools.bat'):
         run(*cmd, engine.DEPOT / script)
     checkout(engine.SRC, UPSTREAM, engine.REVISION)
-    run(*cmd, 'supermium\\build.bat', 'sync', '-j', '2')
-    jobs = min(16, max(1, (os.cpu_count() or 2) - 1))
-    run(*cmd, 'supermium\\build.bat', 'build', '-j', str(jobs))
-    installer = ROOT / 'build/setup/CE8-Offline-Supermium144-x64.exe'
-    run(sys.executable, '-B', 'setup/package.py', engine.OUT, installer)
-    run(sys.executable, '-B', 'tests/verify_offline.py', engine.OUT, installer)
+
+
+def build_step(*args):
+    run(os.environ['COMSPEC'], '/d', '/c', 'supermium\\build.bat', *args)
+
+
+def generate_engine():
+    build_step('gen')
+    # Validate the manifest as soon as GN emits it, before any long compile.
+    manifest = (engine.OUT / 'cexplore.runtime_deps').read_text(encoding='utf8')
+    selected = package.browser_files(manifest.splitlines())
+    print(f'Reviewed {len(selected)} browser runtime entries', flush=True)
+    build_step('notices')
+
+
+DEVTOOLS = 'third_party/devtools-frontend/src'
+RECORDER = DEVTOOLS + '/front_end/panels/recorder/injected'
+RECORDER_JS = 'gen/' + RECORDER + '/injected.generated.js'
+
+
+def recorder_bundle():
+    """Build the real GN edge first, without concurrent C++ or Node processes."""
+    engine.configure()
+    engine.verify_tree()
+    node = engine.SRC / 'third_party/node/win/node.exe'
+    output = engine.OUT / RECORDER_JS
+    source = output.with_name('injected.js')
+    # Keep the pinned WASM parser and Terser. Use explicit Wasm bounds checks
+    # instead of reserving a large address range for hardware trap handling.
+    env = dict(os.environ, NODE_OPTIONS='--disable-wasm-trap-handler')
+    env.pop('DEBUG_INJECTED', None)
+    subprocess.run([node, '--version'], cwd=engine.OUT, env=env, check=True)
+    try:
+        subprocess.run([engine.NINJA, '-C', 'out/CE8', '-j', '1', RECORDER_JS],
+                       cwd=engine.SRC, env=env, check=True)
+    except subprocess.CalledProcessError:
+        # Chromium's node.py drops the exit code. Reproduce against the same
+        # generated input, never writing a diagnostic file into Ninja's graph.
+        if source.is_file():
+            with tempfile.TemporaryDirectory(dir=engine.CACHE) as temp:
+                result = subprocess.run([
+                    node, '../../' + DEVTOOLS + '/node_modules/@rollup/wasm-node/dist/bin/rollup',
+                    '--config', '../../' + RECORDER + '/rollup.config.mjs',
+                    '--input', source.relative_to(engine.OUT).as_posix(),
+                    '--file', Path(temp) / output.name,
+                ], cwd=engine.OUT, env=env, timeout=120)
+                print(f'Isolated Rollup exit: 0x{result.returncode & 0xffffffff:08x}', flush=True)
+        raise
+    require(output.is_file() and b'DevToolsRecorder' in output.read_bytes(),
+            'Missing DevTools Recorder implementation')
+    subprocess.run([node, '--check', RECORDER_JS], cwd=engine.OUT, env=env, check=True)
+    print(f'Validated DevTools Recorder ({output.stat().st_size} bytes)', flush=True)
+
+
+def compile_engine():
+    jobs = min(16, max(1, os.cpu_count() or 2))
+    build_step('compile', '-j', str(jobs))
+
+
+ENGINE_STEPS = {
+    'prepare': prepare_engine,
+    'sync': lambda: build_step('sync', '-j', '2'),
+    'generate': generate_engine,
+    'recorder': recorder_bundle,
+    'compile': compile_engine,
+    'package': lambda: run(sys.executable, '-B', 'setup/package.py', engine.OUT, INSTALLER),
+    'verify': lambda: run(sys.executable, '-B', 'tests/verify_offline.py', engine.OUT, INSTALLER),
+}
+
+
+def full_engine(step='engine'):
+    # Actions starts each step in a new process. Restore the pinned tool
+    # environment even when running one stage of the same job.
+    os.environ.update(DEPOT_TOOLS_UPDATE='0', DEPOT_TOOLS_WIN_TOOLCHAIN='0',
+                      DEPOT_TOOLS_METRICS='0', GIT_TERMINAL_PROMPT='0')
+    os.environ['PATH'] = str(engine.DEPOT) + os.pathsep + os.environ['PATH']
+    for name, action in ENGINE_STEPS.items():
+        if step in ('engine', name):
+            print('Supermium:', name, flush=True)
+            action()
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    steps = {'pin': check_pin, 'reader': reader, 'downloader': download_engine, 'engine': full_engine}
-    parser.add_argument('step', choices=steps)
+    steps = {'pin': check_pin, 'reader': reader, 'downloader': download_engine}
+    parser.add_argument('step', choices=[*steps, 'engine', *ENGINE_STEPS])
     args = parser.parse_args()
     if args.step != 'pin':
         require(os.environ.get('GITHUB_ACTIONS') == 'true', 'Use a clean Actions runner')
         scratch = Path(os.environ['RUNNER_TEMP']).resolve(strict=True)
         require(engine.DOWNLOADS == scratch / 'ce8', 'Unexpected Actions scratch directory')
-    steps[args.step]()
+    if args.step in steps:
+        steps[args.step]()
+    else:
+        full_engine(args.step)

@@ -15,6 +15,7 @@ on:
 
 permissions:
   contents: read
+  checks: write # One informational Ninja counter, never a build verdict.
 
 concurrency:
   group: ce8-windows-${{ inputs.target }}
@@ -79,6 +80,10 @@ jobs:
         run: call setup\build.bat test
       - name: Test GN staging and offline verification logic
         run: |
+          python -B tests/ninja_progress.py -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B tests/recorder.py -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -B tests/supermium_build.py -v
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -B tests/verify_offline_test.py -v
@@ -96,9 +101,30 @@ jobs:
       - name: Test the real downloader on loopback
         timeout-minutes: 12
         run: python -B tests/download_window.py -v
-      - name: Build Supermium 144 and verify the single-file offline installer
+      - name: Prepare the Windows toolchain and Supermium checkout
         if: steps.host.outputs.full == 'True'
-        run: python -B ci.py engine
+        run: python -B ci.py prepare
+      - name: Sync pinned Supermium dependencies
+        if: steps.host.outputs.full == 'True'
+        run: python -B ci.py sync
+      - name: Generate GN files and validate packaging inputs
+        if: steps.host.outputs.full == 'True'
+        run: python -B ci.py generate
+      - name: Bundle and validate DevTools Recorder in isolation
+        if: steps.host.outputs.full == 'True'
+        timeout-minutes: 20
+        run: python -B ci.py recorder
+      - name: Compile Supermium 144 with Ninja
+        if: steps.host.outputs.full == 'True'
+        env:
+          CE8_CHECK_TOKEN: ${{ github.token }}
+        run: python -I -B ninja_progress.py
+      - name: Package the single-file offline installer
+        if: steps.host.outputs.full == 'True'
+        run: python -B ci.py package
+      - name: Verify the offline installer
+        if: steps.host.outputs.full == 'True'
+        run: python -B ci.py verify
       - name: Test the installer against the full checkout
         if: steps.host.outputs.full == 'True'
         run: python -B tests/setup.py -v

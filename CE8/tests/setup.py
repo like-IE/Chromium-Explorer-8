@@ -93,7 +93,15 @@ class RuntimeTests(unittest.TestCase):
         (self.dir / 'src/LICENSE').write_text('fixture')
         self.manifest = root / 'cexplore.runtime_deps'
         self.manifest.write_text('\n'.join('./' + n for n in sorted(package.BROWSER)))
-        for name in package.REQUIRED:
+        self.vs = self.dir / 'VS'
+        self.sdk = self.vs / 'Windows Kits/10'
+        self.ucrt = self.sdk / package.UCRT_REDIR
+        self.ucrt.mkdir(parents=True)
+        self.enterContext(mock.patch.dict(os.environ, {
+            'CE8_WINDOWS_SDK': str(self.sdk), 'CE8_VS_ROOT': str(self.dir / 'other-vs')}))
+        for name in package.UCRT:
+            (self.ucrt / name).write_bytes(b'fixture SDK')
+        for name in package.REQUIRED - package.UCRT:
             path = root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b'fixture')
@@ -117,6 +125,50 @@ class RuntimeTests(unittest.TestCase):
         (home / 'FILES.sha256').write_text(''.join(
             hashlib.sha256(p.read_bytes()).hexdigest() + '  ' + p.relative_to(home).as_posix() + '\n'
             for p in home.rglob('*') if p.is_file() and p.name != 'FILES.sha256'))
+
+    def test_browser_ucrt_comes_only_from_the_x64_sdk(self):
+        self.assertEqual(len(package.UCRT), 46)
+        self.assertTrue({'ucrtbase.dll', 'api-ms-win-core-kernel32-legacy-l1-1-1.dll',
+                         'api-ms-win-crt-private-l1-1-0.dll'} <= package.UCRT)
+        self.assertFalse(package.BROWSER & package.UCRT)
+        (self.root / 'ucrtbase.dll').write_bytes(b'stale build')
+        files = package.runtime(self.root)
+        expected = {name: self.ucrt / name for name in package.UCRT}
+        self.assertEqual({name: files[name] for name in package.UCRT}, expected)
+        self.assertEqual(files['abdm/jre/bin/ucrtbase.dll'], self.root / 'abdm/jre/bin/ucrtbase.dll')
+        with self.assertRaisesRegex(ValueError, 'Review runtime'):
+            package.browser_files([*package.BROWSER, 'ucrtbase.dll'])
+        with self.assertRaisesRegex(ValueError, 'UCRT directory'):
+            package.ucrt_files(self.dir / 'missing-sdk')
+        del os.environ['CE8_WINDOWS_SDK']
+        os.environ['CE8_VS_ROOT'] = str(self.vs)
+        self.assertEqual(package.ucrt_files(), expected)
+
+    def test_reject_incomplete_and_unreviewed_ucrt(self):
+        path = self.ucrt / 'ucrtbase.dll'
+        path.write_bytes(b'')
+        with self.assertRaisesRegex(ValueError, 'empty UCRT'):
+            package.runtime(self.root)
+        path.unlink()
+        with self.assertRaisesRegex(ValueError, 'Missing UCRT'):
+            package.runtime(self.root)
+        path.write_bytes(b'fixture')
+        (self.ucrt / 'unexpected.dll').write_bytes(b'unreviewed')
+        with self.assertRaisesRegex(ValueError, 'Unexpected entry'):
+            package.runtime(self.root)
+
+    def test_reject_ucrt_links(self):
+        path = self.ucrt / 'api-ms-win-crt-runtime-l1-1-0.dll'
+        target = self.root / 'abdm/jre/bin/ucrtbase.dll'
+        # Simulate a redirected path even on Windows without symlink privileges.
+        resolve = Path.resolve
+        with mock.patch.object(Path, 'resolve', lambda p: target if p == path else resolve(p)):
+            with self.assertRaisesRegex(ValueError, 'runtime link'):
+                package.ucrt_files(self.sdk)
+        path.unlink()
+        path.hardlink_to(target)
+        with self.assertRaisesRegex(ValueError, 'hard link'):
+            package.ucrt_files(self.sdk)
 
     def test_runtime_excludes_user_data(self):
         root = self.root
@@ -236,6 +288,22 @@ class RuntimeTests(unittest.TestCase):
 
 
 class NativeChecks(unittest.TestCase):
+    def test_debugger_dll_cannot_use_private_java_ucrt(self):
+        api = 'api-ms-win-crt-private-l1-1-0.dll'
+        java = Path('abdm/jre/bin') / api
+        images = {
+            PREVIEW: package.Image(False, True, set(), set()),
+            Path('dbghelp.dll'): package.Image(True, False, {api}, set()),
+            java: package.Image(True, False, set(), set()),
+        }
+        files = {p.as_posix(): p for p in images if p != PREVIEW}
+        with mock.patch.object(package, 'read_image', side_effect=images.__getitem__):
+            with self.assertRaisesRegex(ValueError, 'Missing local runtime for dbghelp'):
+                package.check_native(files, PREVIEW)
+            files[api] = Path('sdk') / api
+            images[files[api]] = package.Image(True, False, set(), set())
+            package.check_native(files, PREVIEW)
+
     def test_real_wizard_and_invalid_architecture(self):
         image = package.read_image(PREVIEW)
         self.assertTrue(image.gui)

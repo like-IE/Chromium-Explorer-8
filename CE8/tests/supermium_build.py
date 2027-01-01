@@ -32,6 +32,27 @@ class BuildTests(unittest.TestCase):
             build.main()
         self.assertEqual(events, ['sync', 'tools', 'deps'])
 
+    def test_compile_only_uses_checked_graph_and_propagates_job_count(self):
+        self.out.mkdir(parents=True)
+        with patch.object(sys, 'argv', ['build.py', 'compile', '-j', '3']), \
+                patch.dict(os.environ, CE8_NINJA_JOBS='3'), \
+                patch.multiple(build, configure=Mock(), verify_tree=Mock(), check_tools=Mock(),
+                               check_dependencies=Mock(), stage=Mock(), stage_abdm=Mock(),
+                               stage_notices=Mock(), run=Mock()):
+            for name in ('build.ninja', 'cexplore.runtime_deps', build.NOTICES):
+                with self.assertRaisesRegex(SystemExit, 'Run the generate step first'):
+                    build.main()
+                build.run.assert_not_called()
+                build.stage_abdm.assert_not_called()
+                (self.out / name).touch()
+            for name in ('cexplore.exe', 'ce8_engine.dll', 'content_shell.pak', 'icudtl.dat'):
+                (self.out / name).touch()
+            build.main()
+            build.stage.assert_not_called()
+            build.stage_abdm.assert_called_once_with()
+            build.run.assert_called_once_with([build.NINJA, '-C', 'out/CE8', '-j', 3, 'ce8:cexplore'])
+            build.stage_notices.assert_called_once_with()
+
     @patch.object(build, 'configure')
     @patch.object(build, 'verify_tree')
     @patch.object(build, 'check_tools')
@@ -90,6 +111,63 @@ class BuildTests(unittest.TestCase):
             self.assertEqual([row['Name'] for row in rows], [blink, 'v8'])
             self.assertEqual((self.out / build.NOTICES).read_text(), 'notices')
 
+    def test_wrapped_libraries_use_actual_sources_and_keep_unknown_siblings(self):
+        parser = Mock(NO='no', ADDITIONAL_PATHS=[])
+        parser.LicenseError = ValueError
+        blink = os.path.normpath('third_party/blink')
+        parser.GetThirdPartyDepsFromGNDepsOutput.side_effect = lambda *_: {blink}
+        parser.ParseDir.side_effect = lambda d, *_args, **_kw: (
+            [{'Name': d, 'Shipped': 'yes', 'License File': ['LICENSE']}], [])
+        dxc = self.src / 'third_party/dawn/third_party/gn/dxc/BUILD.gn'
+        other = dxc.parents[1] / 'unreviewed/BUILD.gn'
+        graph = [str(p) for p in (self.src / 'skia/BUILD.gn', dxc, dxc, other,
+                                  self.src / 'buildtools/third_party/libc++/BUILD.gn',
+                                  self.src / 'url/BUILD.gn', self.src / 'base/BUILD.gn',
+                                  self.src / 'net/BUILD.gn')]
+        for name in ('LICENSE.TXT', 'ThirdPartyNotices.txt'):
+            path = self.src / build.DXC / name
+            path.parent.mkdir(exist_ok=True, parents=True)
+            path.touch()
+            with self.assertRaisesRegex(SystemExit, 'DirectX Shader Compiler'):
+                build.chromium_notices(parser, graph)
+            path.write_bytes(b'notice')
+        build.chromium_notices(parser, graph)
+        parser.GetThirdPartyDepsFromGNDepsOutput.assert_called_with(str(self.src), [str(other)])
+        rows = parser.GenerateNoticeFilePlainText.call_args.args[0]
+        self.assertCountEqual([row['Name'] for row in rows],
+                              [blink, os.path.normpath('third_party/skia'), 'DirectX Shader Compiler',
+                               os.path.normpath('third_party/libc++'),
+                               os.path.normpath('url/third_party/mozilla'),
+                               os.path.normpath('base/third_party/nspr'),
+                               os.path.normpath('net/third_party/mozilla_win')])
+
+    def test_nested_sources_preserve_parent_licenses(self):
+        parser = Mock(NO='no', ADDITIONAL_PATHS=['v8'])
+        parser.LicenseError = ValueError
+        parents = {os.path.normpath('third_party/' + d) for d in ('blink', 'angle', 'protobuf')}
+        parser.GetThirdPartyDepsFromGNDepsOutput.side_effect = lambda *_: parents.copy()
+        parser.ParseDir.side_effect = lambda d, *_args, **_kw: (
+            [{'Name': d, 'Shipped': 'yes', 'License File': ['LICENSE']}], [])
+        parser.GenerateNoticeFilePlainText.return_value = 'notices'
+        graph = [str(self.src / path / 'BUILD.gn') for path in (*parents, 'v8', 'v8')]
+        for notices in build.NESTED_NOTICES.values():
+            for _, filename in notices:
+                file = self.src / filename
+                file.parent.mkdir(parents=True)
+                file.write_text('notice')
+        build.chromium_notices(parser, graph)
+        parser.GetThirdPartyDepsFromGNDepsOutput.assert_called_once_with(str(self.src), graph)
+        rows = parser.GenerateNoticeFilePlainText.call_args.args[0]
+        self.assertCountEqual([row['Name'] for row in rows], [
+            *parents, 'v8', 'rapidhash (V8)', 'SipHash (V8)', 'UTF-8 decoder (V8)', 'utf8_range',
+            os.path.normpath('third_party/angle/src/common/third_party/xxhash')])
+        (self.src / 'v8/third_party/siphash/LICENSE').write_bytes(b'')
+        with self.assertRaisesRegex(SystemExit, 'SipHash'):
+            build.chromium_notices(parser, graph)
+        build.chromium_notices(parser, graph[:-2])
+        rows = parser.GenerateNoticeFilePlainText.call_args.args[0]
+        self.assertFalse(any('(V8)' in row['Name'] for row in rows))
+
     def test_incomplete_third_party_metadata_blocks_notices(self):
         parser = Mock(NO='no', ADDITIONAL_PATHS=[])
         parser.LicenseError = ValueError
@@ -104,6 +182,86 @@ class BuildTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, 'Missing license'):
             build.chromium_notices(parser, [])
         parser.GenerateNoticeFilePlainText.assert_not_called()
+
+    def test_reactor_preserves_swiftshader_and_includes_subzero_sources(self):
+        parser = Mock(NO='no', ADDITIONAL_PATHS=[])
+        parser.LicenseError = ValueError
+        dirs = {os.path.normpath('third_party/' + d) for d in ('blink', 'swiftshader')}
+        parser.GetThirdPartyDepsFromGNDepsOutput.return_value = dirs
+        parser.ParseDir.side_effect = lambda d, *_args, **_kw: (
+            [{'Name': d, 'Shipped': 'yes', 'License File': ['LICENSE']}], [])
+        parser.GenerateNoticeFilePlainText.return_value = 'component notices'
+        graph = [str(self.src / build.REACTOR)]
+        deps = self.src / build.SWIFT_DEPS
+        for folder in ('llvm-subzero', 'subzero'):
+            path = deps / folder / 'LICENSE.TXT'
+            path.parent.mkdir(parents=True)
+            path.touch()
+            with self.assertRaisesRegex(SystemExit, 'Missing license file.*Subzero'):
+                build.chromium_notices(parser, graph)
+            path.write_text('license')
+        support = deps / 'llvm-subzero/lib/Support'
+        support.mkdir(parents=True)
+        with self.assertRaisesRegex(SystemExit, 'Missing OpenBSD'):
+            build.chromium_notices(parser, graph)
+        for name in ('regex_impl.h', 'regcomp.c', 'regstrlcpy.c'):
+            path = support / name
+            path.write_text('/* incomplete */')
+            with self.assertRaisesRegex(SystemExit, 'Incomplete OpenBSD'):
+                build.chromium_notices(parser, graph)
+            path.write_text('/* OpenBSD Copyright THIS SOFTWARE ' + name + ' */\nsource body')
+        text = build.chromium_notices(parser, graph)
+        parser.GetThirdPartyDepsFromGNDepsOutput.assert_called_with(str(self.src), graph)
+        rows = parser.GenerateNoticeFilePlainText.call_args.args[0]
+        self.assertCountEqual([row['Name'] for row in rows], [*dirs, 'Subzero', 'LLVM (Subzero)'])
+        self.assertIn('component notices', text)
+        self.assertEqual(text.count('OpenBSD Copyright'), 3)
+        self.assertNotIn('source body', text)
+        with self.assertRaisesRegex(SystemExit, 'LLVM 10'):
+            build.chromium_notices(parser, graph + [str(deps / 'llvm-10.0/BUILD.gn')])
+
+    def test_catapult_viewer_includes_bundled_scripts_only_for_tracing(self):
+        parser = Mock(NO='no', ADDITIONAL_PATHS=[])
+        parser.LicenseError = ValueError
+        parser.GetThirdPartyDepsFromGNDepsOutput.return_value = {os.path.normpath('third_party/blink')}
+        parser.ParseDir.return_value = ([{'Name': 'Blink', 'Shipped': 'yes',
+                                         'License File': ['LICENSE']}], [])
+        parser.GenerateNoticeFilePlainText.return_value = 'component notices'
+        viewer = self.src / build.CATAPULT / 'tracing/BUILD.gn'
+        sibling = viewer.parents[1] / 'unreviewed/BUILD.gn'
+        graph = [str(viewer), str(viewer), str(sibling)]
+        for _, *paths in build.TRACE_NOTICES:
+            for item in paths:
+                path = self.src / item
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('license')
+        deps = self.src / build.TRACE_DEPS
+        rank = deps / 'mannwhitneyu/mannwhitneyu.js'
+        rank.parent.mkdir()
+        rank.write_text('source body')
+        with self.assertRaisesRegex(SystemExit, 'Mann-Whitney'):
+            build.chromium_notices(parser, graph)
+        rank.write_text(' * The MIT License, Copyright (c) 2013 A\n'
+                        ' * The MIT License, Copyright (c) 2014 B\nsource body')
+        decoder = deps / 'jpeg-js/jpeg-js-decoder.js'
+        decoder.write_text('source body')
+        with self.assertRaisesRegex(SystemExit, 'JPEG decoder'):
+            build.chromium_notices(parser, graph)
+        decoder.write_text('/* Copyright 2011 notmasteryet\nApache License, Version 2.0 */\nsource body')
+        text = build.chromium_notices(parser, graph)
+        parser.GetThirdPartyDepsFromGNDepsOutput.assert_called_with(str(self.src), [str(sibling)])
+        rows = parser.GenerateNoticeFilePlainText.call_args.args[0]
+        self.assertCountEqual([r['Name'] for r in rows],
+                              ['Blink', 'Catapult tracing', 'Polymer (Catapult)', 'D3 (Catapult)',
+                               'gl-matrix (Catapult)', 'jpeg-js (Catapult)', 'JSZip (Catapult)',
+                               'Oboe (Catapult)', 'Pako (Catapult)'])
+        self.assertEqual(text.count('The MIT License, Copyright'), 2)
+        self.assertIn('Permission is hereby granted', text)
+        self.assertIn('JPEG decoder', text)
+        self.assertNotIn('source body', text)
+        (deps / 'gl-matrix/LICENSE.md').write_bytes(b'')
+        with self.assertRaisesRegex(SystemExit, 'gl-matrix'):
+            build.chromium_notices(parser, graph)
 
     def test_locked_checkout_blocks_all_writes(self):
         lock = self.src / '.git/index.lock'
