@@ -1,0 +1,17 @@
+solutions = [
+  {
+    "name": "src",
+    "url": "https://github.com/win32ss/supermium.git",
+    "managed": False,
+    "deps_file": "DEPS",
+    "custom_vars": {
+      "checkout_configuration": "small",
+      "download_reclient": False,
+      "checkout_pgo_profiles": False,
+      "checkout_android": False,
+      "checkout_clang_tidy": False,
+      "checkout_js_coverage_modules": False,
+    },
+  },
+]
+target_os = ["win"]

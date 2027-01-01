@@ -1,0 +1,3 @@
+[submodule "engine/supermium"]
+	path = engine/supermium
+	url = https://github.com/win32ss/supermium.git

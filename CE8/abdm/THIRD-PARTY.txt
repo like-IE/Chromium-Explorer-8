@@ -1,0 +1,33 @@
+Chromium Explorer 8 — download components
+
+AB Download Manager 1.12.0
+https://github.com/amir1376/ab-download-manager
+Source revision 361e8d2543b31722664b2d3c5b886367ab8e0b29
+CE8 builds the downloader core and selected utilities with its own headless
+file adapter and worker. See lib/LICENSE-ABDM for the Apache 2.0 terms.
+
+Java libraries shipped with that distribution, by Maven coordinate
+Apache-2.0 org.jetbrains:annotations:23.0.0
+Apache-2.0 io.arrow-kt:arrow-annotations-jvm:2.3.0.1
+Apache-2.0 io.arrow-kt:arrow-atomic-jvm:2.3.0.1
+Apache-2.0 io.arrow-kt:arrow-core-jvm:2.3.0.1
+Apache-2.0 org.jetbrains.kotlinx:atomicfu-jvm:0.28.0
+Apache-2.0 org.jetbrains.kotlin:kotlin-stdlib:2.5.0
+Apache-2.0 org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.11.0
+Apache-2.0 org.jetbrains.kotlinx:kotlinx-datetime-jvm:0.8.0
+Apache-2.0 org.jetbrains.kotlinx:kotlinx-serialization-core-jvm:1.13.0
+Apache-2.0 org.jetbrains.kotlinx:kotlinx-serialization-json-jvm:1.13.0
+MIT io.lindstrom:m3u8-parser:0.29
+Apache-2.0 com.squareup.okhttp3:okhttp-coroutines:5.5.1
+Apache-2.0 com.squareup.okhttp3:okhttp-jvm:5.5.1
+Apache-2.0 com.squareup.okio:okio-jvm:3.18.2
+
+The Apache License 2.0 text is included in lib/LICENSE-ABDM.
+The MIT text for m3u8-parser is included in LICENSE-m3u8-parser.
+For project metadata see https://repo.maven.apache.org/maven2/ under each
+group, artifact and version listed above.
+
+BellSoft Liberica JDK 21.0.13.1+5, Windows x64
+https://github.com/bell-sw/Liberica/releases/tag/21.0.13.1+5
+This image was produced by jlink. See jre/legal for the module-specific
+license texts, third-party notices and exceptions.

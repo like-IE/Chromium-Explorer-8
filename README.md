@@ -1,54 +1,37 @@
 # Chromium Explorer 8
 
-> Style like IE 8, and base is a CEF precompiled package. / 样子像是 IE8，但是浏览器内核是 CEF（Chromium）预编译包。
+**项目已恢复开发。** CE8 用原生 Win32 绘制 IE8 风格的外壳，目标内核是 [Supermium 144.0.7559.256](https://github.com/win32ss/supermium/tree/82756ad44eee3166e8ac4fa7605632690ac70bc9)。窗口先绘制，内核稍后加载。下载窗口使用 AB Download Manager 核心和私有 Java 运行时。
 
-Chromium Explorer 8 (**CE8**) is an IE8-style browser shell running on a **precompiled CEF (Chromium Embedded Framework) package**. It recreates the classic IE8 chrome — menu bar, toolbar, address bar, favourites bar, tab strip, command bar and status bar — in native Win32, with a CEF browser for the page area.
+Development has resumed. CE8 pairs a native Win32 shell with a pinned Supermium engine. The Windows x64 offline installer and Windows 7 SP1 compatibility are still being tested. No production installer is published by this workflow.
 
-> **项目状态公告**
->
-> 此项目因某些原因，已无限期停止更新，目前我们还不知道什么时候能够继续更新。
+## 源码
 
+- [engine/supermium](engine/supermium) 固定了上游内核的 Git 提交。可直接点进源码，无需将整棵 Chromium 树复制到本仓库。
+- [CE8/src](CE8/src) 和 [CE8/icons](CE8/icons) 包含窗口、地址栏、标签、菜单和 Aero 图标。
+- [CE8/supermium](CE8/supermium) 包含 GN 构建目标、沙箱入口、页面嵌入和下载窗口。
+- [CE8/abdm](CE8/abdm) 提供下载引擎的构建脚本和 Worker。
+- [CE8/setup](CE8/setup) 包含单文件离线安装程序、运行文件清单和验证步骤。
 
-## Features
+## GitHub Actions
 
-- IE8-style native Win32 window: menu bar, toolbar, address bar, favourites bar, tab strip, command bar, status bar
-- Embedded CEF (119.4.7 / Chromium 119.0.6045.199) for rendering — precompiled, no Chromium build required
-- Multiple tabs: new tab, close, drag to reorder, middle-click close, right-click menu
-- Address bar Enter to navigate; Back/Forward/Refresh/Stop/Home; Bing search box
-- Hover-animated toolbar icons: transparent by default, coloured on hover
-- Microsoft YaHei UI font
-- 100% / 125% / 150% / 200% zoom
+在 [CE8 Windows x64](https://github.com/like-IE/Chromium-Explorer-8/actions/workflows/ce8-windows.yml) 选择 main 分支，点击 **Run workflow**。工作流只允许手动触发，GitHub 令牌仅能读取代码。构建结果和磁盘预检见任务日志与摘要。
 
-## Layout
+| 选项 | 运行环境 | 验证范围 |
+| --- | --- | --- |
+| `auto` | GitHub 标准 Windows 2022 | 先编译组件。临时盘起始可用空间达到 105 GiB 时，进一步尝试完整内核构建 |
+| `components` | GitHub 标准 Windows 2022 | 编译外壳、安装向导、下载窗口、ABDM 核心和 Worker，运行原生测试、回环下载和构建脚本测试 |
+| `dedicated` | 带有 `self-hosted`、`Windows`、`X64`、`ce8-supermium` 标签的专用机 | 编译组件及 Supermium，生成第三方声明，制作并验证离线安装 EXE |
 
-```
-CE8/
-  src/            C++ sources (Win32 shell + CEF integration)
-  icons/          authored Aero-style icon set (SVG source + rendered PNG)
-  build.bat       compile cexplore.exe (needs VS2015 + Win8.1 SDK + UCRT)
-  build_wrapper.bat  compile the CEF C++ wrapper objects (run once)
-```
+标准任务有[时间和资源限制](https://docs.github.com/en/actions/reference/limits)。组件测试会读取固定提交的内核版本和 PE 解析工具，使用模拟内核检查外壳启动。只有完整任务才会链接 ce8_engine.dll。工作流不自动发布或上传二进制文件。
 
-## Requirements
+完整构建需要隔离的 Windows x64 环境、短且无空格的 NTFS 临时目录、Visual Studio 2022 C++ x86/x64 与 ATL、Windows SDK 10.0.26100.0 和调试工具。请参考[内核的 Windows 构建要求](https://github.com/win32ss/supermium/blob/82756ad44eee3166e8ac4fa7605632690ac70bc9/docs/windows_build_instructions.md)。专用机应当是只运行受信任代码的临时机器。未配置时请选择标准任务。内核构建前会再次检查是否有 100 GiB 空间。
 
-- Visual Studio 2015 (x64 tools) — or compatible MSVC
-- Windows 8.1 SDK + Universal CRT headers
-- CEF precompiled package: `cef_binary_119.4.7+g55e15c8+chromium-119.0.6045.199_windows64`
-  (download from https://cef-builds.spotifycdn.com/ , not stored in this repo)
+## 本地开发
 
-## Build
+使用 VS 2022 x64 工具链，设置 `CE8_VCVARS` 指向 vcvars64.bat，进入 CE8 目录执行 `build.bat shell` 可以单独编译外壳。旧的 CEF 119 适配器仅供隔离回归，不能作为正式浏览器使用。
 
-```bat
-set CEF_DIR=C:\path\to\cef_binary_119.4.7+g55e15c8+chromium-119.0.6045.199_windows64
-cd CE8
-build_wrapper.bat
-build.bat
-```
-
-Output: `CE8\build\cexplore.exe` (run from that folder — CEF runtime files are copied next to it).
+完整构建需要 Python 3.11、独立的 `CE8_DOWNLOADS` 目录及其中的 toolcache。使用标准 VS 安装时还需设置 `CE8_VS_ROOT` 和 `CE8_WINDOWS_SDK`。按 [ci.py](CE8/ci.py) 固定的版本准备 supermium/depot_tools 和 supermium/src 两个检出，按 [下载组件说明](CE8/abdm/README.md) 准备运行库。首次执行 `supermium\build.bat sync -j 2`，再执行 `supermium\build.bat build -j 4`。后续源码变更可复用已有构建输出。打包和断网验收步骤见[安装说明](CE8/setup/README.md)。
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
-
-The icons in `CE8/icons` are original artwork by this project.
+The CE8 project is licensed under the [MIT License](LICENSE). Its icons are original project artwork. Supermium, Chromium, the download engine, the JDK and their dependencies retain their respective licenses. Review their distribution terms before release.

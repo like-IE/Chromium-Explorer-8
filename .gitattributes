@@ -1,0 +1,7 @@
+* text=auto
+*.bat text eol=crlf
+*.png binary
+*.py text eol=lf
+*.gn text eol=lf
+*.yml text eol=lf
+CE8/abdm/LICENSE-m3u8-parser text eol=lf

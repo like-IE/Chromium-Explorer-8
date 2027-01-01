@@ -1,145 +1,159 @@
-#pragma once
+﻿#pragma once
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <commctrl.h>
+#include <deque>
+#include <map>
+#include <mutex>
 #include <string>
 #include <vector>
-#include <map>
+#include <thread>
+#include "engine.h"
+const ce8::Engine* LoadEngine();
 
-#include "include/cef_app.h"
-#include "include/cef_client.h"
-#include "include/cef_browser.h"
-#include "include/cef_command_line.h"
-#include "include/cef_display_handler.h"
-#include "include/cef_load_handler.h"
-#include "include/wrapper/cef_helpers.h"
+enum Command {
+  Address = 1001, Go, Back, Forward, Stop, Refresh, Home, Status, Search, SearchNow,
+  Zoom, Tabs, NewTab, HistoryList, AddressList, Favorites, AddBar, Suggested, Slices,
+  MenuFile = 1020, MenuEdit, MenuView, MenuFav, MenuTools, MenuAssistance,
+  HomeList, Feed, Mail, Print, PrintList, Page, Safety, Tools, Help, Overflow,
+  QuickTabs, TabList, Providers, Zone, StatusIcon, SiteIcon, Panel, Content,
+  FindBox, FindLabel, FindPrev, FindNext, DismissFind,
+  Minimize, MaxRestore, ExitShell, Logo,
+  BarMenu = 1100, BarFavorites, BarCommands, BarStatus, Bars, TempMenu,
+  FocusAddress, FocusSearch, CloseTabCmd, NextTab, PreviousTab, Reopen, Duplicate,
+  CloseOthers, History, AddFavorite, Find, CopyUrl, Source, Fullscreen, Properties,
+  Undo, Cut, Copy, Paste, SelectAll, About, HelpPage, ZoomIn, ZoomOut, ZoomReset,
+  SearchBing, SearchBaidu, SearchGoogle, BackHistory, HomeSet, HomeReset,
+  FavCenter, FavFeeds, FavHistory, FavRemove, HomeCurrent, ZoomFirst = 1200,
+  SelectTabFirst = 2000, OpenFavFirst = 4000, OpenHistoryFirst = 5000,
+  OpenClosedFirst = 6000, RemoveFavFirst = 7000, TabNumber = 8000
+};
 
-class Shell : public CefClient,
-              public CefLifeSpanHandler,
-              public CefLoadHandler,
-              public CefDisplayHandler {
+std::wstring ModuleDir();
+
+class Shell {
  public:
-  explicit Shell(HINSTANCE hInstance);
-  ~Shell() override;
-
-  int Run(int nCmdShow, LPTSTR lpCmdLine);
-
-  // CefClient
-  CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override { return this; }
-  CefRefPtr<CefLoadHandler> GetLoadHandler() override { return this; }
-  CefRefPtr<CefDisplayHandler> GetDisplayHandler() override { return this; }
-
-  // CefLifeSpanHandler
-  void OnAfterCreated(CefRefPtr<CefBrowser> browser) override;
-  void OnBeforeClose(CefRefPtr<CefBrowser> browser) override;
-
-  // CefLoadHandler
-  void OnLoadStart(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame,
-                   TransitionType transition_type) override;
-  void OnLoadEnd(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame,
-                 int httpStatusCode) override;
-  void OnLoadingStateChange(CefRefPtr<CefBrowser> browser, bool isLoading,
-                            bool canGoBack, bool canGoForward) override;
-  void OnLoadError(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame,
-                   ErrorCode errorCode, const CefString& errorText,
-                   const CefString& failedUrl) override;
-
-  // CefDisplayHandler
-  void OnTitleChange(CefRefPtr<CefBrowser> browser,
-                     const CefString& title) override;
-
-  // window helpers
-  static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
-  void CreateBrowser(const std::wstring& url);
-  void ResizeBrowser();
-  void Navigate(const std::wstring& url);
-  void UpdateButtons();
-  void ShowMenu(int cmdId, HMENU menu);
-  void OnTabClick(int x);
-  void OnTabMiddleClick(int x);
-  void OnTabRightClick(POINT pt);
-  void OnTabDragStart(int x);
-  void OnTabDragMove(int x, int y);
-  void OnTabDragEnd(int x, int y);
-  int TabIndexAt(int x) const;
-  int TabWidth() const;
-  bool dragArmed_ = false;
-  bool closingLock_ = false;
-  // --- toolbar icon hover animation ---
-  struct HoverBtn {
-    HWND hwnd = nullptr;
-    int anim = 0;        // 0..100
-    int target = 0;      // 0 or 100
-    HBITMAP bmpDim = nullptr;
-    HBITMAP bmpColor = nullptr;
-    HBRUSH brushBg = nullptr;
-  };
-  HoverBtn hov_[8];
-  int hovCount_ = 0;
-  int hoverIndex_ = -1;
-  void PaintHoverButton(int idx, HDC dc, const RECT& rc);
-  int HitHoverButton(HWND hwnd);
-  void UpdateHoverAnimation();
-  int dragFrom_ = -1;
-  int dragX_ = 0;
-  void SetStatus(const wchar_t* text);
-
+  explicit Shell(HINSTANCE instance) : instance_(instance) {}
+  int Run(int show);
  private:
-  HINSTANCE hInst_;
-  HFONT hFont_ = nullptr;   // Microsoft YaHei UI for the whole shell
-  HWND hWnd_ = nullptr;
-  HWND hPage_ = nullptr;         // child window hosting CEF browser
-  HWND hAddr_ = nullptr;         // address edit
-  HWND hSearch_ = nullptr;       // search box
-  HWND hStatus_ = nullptr;       // status text
-  HWND hZoom_ = nullptr;         // zoom combo
-  HWND hBtnBack_ = nullptr;
-  HWND hBtnFwd_ = nullptr;
-  HWND hBtnRefresh_ = nullptr;
-  HWND hBtnStop_ = nullptr;
-  HWND hBtnGo_ = nullptr;
-  HWND hBtnSearch_ = nullptr;
-  HWND hTabStrip_ = nullptr;     // tab strip (owner drawn)
-  HWND hBtnNewTab_ = nullptr;
-  HWND hFavBar_ = nullptr;       // favourites bar placeholder
-  HWND hCmdBar_ = nullptr;       // command bar placeholder
-  std::vector<HWND> hMenuButtons_;
-  std::vector<HWND> hIconButtons_;   // buttons that can show icons
-  std::map<int, int> zoomPercent_;
-  int zoomIndex_ = 3;
-  int statusHeight_ = 22;
-  int tabsHeight_ = 26;
-  int favHeight_ = 24;
-  int cmdHeight_ = 22;
-  int menuHeight_ = 22;
-  int toolHeight_ = 40;
-  bool loading_ = false;
-  bool canBack_ = false;
-  bool canForward_ = false;
-  int activeTab_ = 0;
-  std::wstring pageTitle_;
+  struct Link { std::wstring title, url; };
   struct Tab {
-    CefRefPtr<CefBrowser> browser;
-    std::wstring title;
-    std::wstring url;
-    HWND host = nullptr;   // per-tab CEF parent window
-    int width = 0;
-    bool canBack = false;
-    bool canForward = false;
-    bool loading = false;
+    HWND host = nullptr;
+    bool submitted = false, live = false, visible = false;
+    std::wstring title, url, status, error, queued;
+    bool back = false, forward = false, loading = false, start = false;
+    int percent = 0;
   };
-  std::vector<Tab> tabs_;
-  int active_ = -1;
-  HWND pendingTabHost_ = nullptr;
-  int pendingTabIndex_ = -1;
-  void CreateTab(const std::wstring& url, bool activate = true);
-  void ActivateTab(int index);
-  void CloseTab(int index);
-  void UpdateTabTitles();
-  CefRefPtr<CefBrowser> browser_;
-  std::wstring pendingUrl_;
+  // Only the Win32 thread may read or mutate tabs_, layout and child windows.
+  struct Event {
+    ce8::EventType kind;
+    HWND host;
+    int value;
+    std::wstring text, detail;
+  };
+  enum class State { Waiting, Starting, Running, Stopping, Failed };
+  State state_ = State::Waiting;
+  std::thread worker_;
+  const ce8::Engine* engine_ = nullptr;
+  int capabilities_ = 0;
+  std::wstring engineName_, engineError_;
+  void StartEngine();
+  void SubmitTab(Tab&);
+  void Send(ce8::Action, const Tab&, int value=0, const std::wstring& text=L"");
+  void FinishClose();
+  bool nativeFrame_ = false, glass_ = false;
+  void UpdateGlass();
+  void Post(Event event);
+  void DrainEvents();
+  void ApplyEvent(const Event& event);
+  std::mutex eventLock_;
+  std::deque<Event> events_;
+  int outstanding_ = 0;
+  std::vector<HWND> retired_;
+  bool closing_ = false;
 
-  IMPLEMENT_REFCOUNTING(Shell);
-  DISALLOW_COPY_AND_ASSIGN(Shell);
+  static LRESULT CALLBACK WindowProc(HWND, UINT, WPARAM, LPARAM);
+  static LRESULT CALLBACK ChildProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
+  LRESULT Message(UINT, WPARAM, LPARAM);
+  LRESULT ChildMessage(HWND, int, UINT, WPARAM, LPARAM);
+  Tab* Current();
+  void CreateTab(const std::wstring& url, bool activate = true);
+  void Activate(int index, bool focus = true);
+  void Close(int index);
+  void ResizeBrowser();
+  void Sync(bool address);
+  void Navigate(std::wstring);
+  void FocusPage();
+  void SetZoom(int);
+  void ShowFind(bool);
+  void ShowPanel(int);
+  void SetFullscreen(bool);
+  void Command(int id);
+  void Menu(int id, const POINT* point = nullptr);
+  HMENU BuildMenu(int id);
+  void TabMenu(POINT pt);
+  void SaveFavorites();
+  void LoadFavorites();
+  void Remember(const Link& link);
+  void SetAddress(const std::wstring&);
+  std::wstring SearchUrl(const std::wstring&) const;
+
+  struct Control {
+    HWND hwnd = nullptr;
+    RECT rc = {};
+    std::wstring tip;
+    bool visible = false;
+    int glow = 0;
+  };
+  struct HotLink { RECT rect; int id; std::wstring hint; };
+  struct Metrics {
+    int w = 0, h = 0, edge = 0, cap = 0, nav = 0, menu = 0, fav = 0, tabs = 0;
+    int page = 0, bottom = 0, commands = 0, tabStart = 0, tabWidth = 0, visibleTabs = 0;
+    RECT address = {}, search = {};
+  } m_;
+  void InitControls();
+  void Layout();
+  void Place(int id, int x, int y, int w, int h);
+  void PaintFrame(HDC);
+  void PaintControl(HDC, int id, RECT r);
+  void PaintTabs(HDC, RECT);
+  void PaintPanel(HDC, RECT);
+  void PaintContent(HDC, RECT);
+  void PaintAddress(HDC, RECT, int);
+  void PaintLink(HDC, int surface, const RECT&, int cmd, const wchar_t* icon,
+                 const std::wstring& label, const std::wstring& hint = L"");
+  void Redraw(int);
+  void Animation();
+  int Hit(int id, POINT);
+  int TabAt(int x) const;
+  bool TabCloseAt(POINT pt) const;
+  void Hot(int id, int part);
+  void DrawBackground(HDC, int y, int height);
+  bool Available(int id) const;
+  void StatusText(const std::wstring&);
+  void SetTip(int id, const std::wstring&);
+  void UpdateStatus();
+
+  HINSTANCE instance_;
+  HWND window_ = nullptr, page_ = nullptr, tips_ = nullptr;
+  HFONT font_ = nullptr, bold_ = nullptr, large_ = nullptr, heading_ = nullptr;
+  HICON icon_ = nullptr;
+  std::map<int,Control> controls_;
+  HWND Item(int id) const { return controls_.at(id).hwnd; }
+  std::map<int,std::vector<HotLink>> links_;
+  int over_ = 0, part_ = 0, pressed_ = 0, pressedPart_ = 0, menuOpen_ = 0;
+  bool dragging_ = false;
+  int dragX_ = 0, spin_ = 0;
+  bool menuBar_ = false, tempMenu_ = false, favBar_ = true, commandBar_ = true;
+  bool statusBar_ = true, finding_ = false, quick_ = false, fullscreen_ = false;
+  bool typing_ = false, updating_ = false, alt_ = false, activeWindow_ = true;
+  WINDOWPLACEMENT saved_ = { sizeof(WINDOWPLACEMENT) };
+  int panel_ = 0, zoom_ = 100, provider_ = SearchBing;
+  int first_ = 0, active_ = -1;
+  std::wstring home_ = L"https://www.example.com/", statusText_, findText_;
+  std::vector<Tab> tabs_;
+  std::vector<Link> favorites_, history_, closed_;
+
 };

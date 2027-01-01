@@ -1,0 +1,104 @@
+name: CE8 Windows x64
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Build on standard Windows, or explicitly opt into a dedicated runner
+        type: choice
+        required: true
+        default: auto
+        options:
+          - auto
+          - components
+          - dedicated
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ce8-windows-${{ inputs.target }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.repository == 'like-IE/Chromium-Explorer-8' && github.ref == 'refs/heads/main'
+    runs-on: ${{ inputs.target == 'dedicated' && fromJSON('["self-hosted","Windows","X64","ce8-supermium"]') || 'windows-2022' }}
+    timeout-minutes: ${{ inputs.target == 'dedicated' && 1440 || 355 }}
+    defaults:
+      run:
+        working-directory: CE8
+    env:
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONNOUSERSITE: '1'
+      GIT_TERMINAL_PROMPT: '0'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          submodules: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.11'
+      - name: Locate VS 2022 and measure free disk space
+        id: host
+        shell: pwsh
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -version '[17.0,18.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Visual Studio 2022 x64 tools are required' }
+          $sdk = "${env:ProgramFiles(x86)}\Windows Kits\10"
+          $downloads = Join-Path $env:RUNNER_TEMP 'ce8'
+          $cache = New-Item -ItemType Directory -Path "$downloads\toolcache" -Force
+          $free = [math]::Floor($cache.PSDrive.Free / 1GB)
+          $full = $env:TARGET -eq 'dedicated' -or ($env:TARGET -eq 'auto' -and $free -ge 105)
+          "full=$full" >> $env:GITHUB_OUTPUT
+          "CE8_VS_ROOT=$vs" >> $env:GITHUB_ENV
+          "CE8_VCVARS=$vs\VC\Auxiliary\Build\vcvars64.bat" >> $env:GITHUB_ENV
+          "CE8_WINDOWS_SDK=$sdk" >> $env:GITHUB_ENV
+          "CE8_DOWNLOADS=$downloads" >> $env:GITHUB_ENV
+          "CE8_ABDM=$cache\ce8-abdm\win7" >> $env:GITHUB_ENV
+          "CE8_JAVA_HOME=$cache\ce8-abdm\win7\abdm\jre" >> $env:GITHUB_ENV
+          "Windows x64, $env:NUMBER_OF_PROCESSORS logical CPUs, $free GiB free. Full engine requested after preflight = $full." | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          if (!$full) {
+            'Component build only. No browser DLL or offline installer will be produced.' | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          }
+      - name: Verify the Supermium gitlink
+        run: python -B ci.py pin
+      - name: Compile the Win32 shell
+        shell: cmd
+        run: call build.bat shell
+      - name: Test sandbox roles and frame-first startup
+        shell: cmd
+        run: call tests\startup.bat
+      - name: Compile the native installer and test harness
+        shell: cmd
+        run: call setup\build.bat test
+      - name: Test GN staging and offline verification logic
+        run: |
+          python -B tests/supermium_build.py -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B tests/verify_offline_test.py -v
+      - name: Fetch and verify the pinned Supermium PE reader
+        if: steps.host.outputs.full != 'True'
+        run: python -B ci.py reader
+      - name: Test native installation and package boundaries
+        if: steps.host.outputs.full != 'True'
+        run: python -B tests/setup.py -v
+      - name: Build ABDM, the CE8 worker and the private Java runtime
+        run: python -B ci.py downloader
+      - name: Compile native download windows
+        shell: cmd
+        run: call tests\download_window.bat
+      - name: Test the real downloader on loopback
+        timeout-minutes: 12
+        run: python -B tests/download_window.py -v
+      - name: Build Supermium 144 and verify the single-file offline installer
+        if: steps.host.outputs.full == 'True'
+        run: python -B ci.py engine
+      - name: Test the installer against the full checkout
+        if: steps.host.outputs.full == 'True'
+        run: python -B tests/setup.py -v

@@ -1,24 +1,31 @@
 @echo off
-rem CE8 (Chromium Explorer 8) build script
-rem Toolchain: VS2015 x64 + Windows 8.1 SDK + UCRT (from Windows 10 SDK 10150) + CEF 119.4.7 prebuilt package
-rem Usage: set CEF_DIR=<path to cef_binary_119.4.7_..._windows64> then run from the CE8 folder.
 setlocal
-if "%CEF_DIR%"=="" set CEF_DIR=%~dp0..\..\cef\cef_binary_119.4.7+g55e15c8+chromium-119.0.6045.199_windows64
-set REPO=%~dp0
-call "F:\VS2015\VC\vcvarsall.bat" x64 >nul
-if not exist "%CEF_DIR%\Release\libcef.lib" (echo CEF package not found: %CEF_DIR% & exit /b 1)
-set INCLUDE=%INCLUDE%;C:\Program Files (x86)\Windows Kits\10\Include\10.0.10150.0\ucrt
-set LIB=%LIB%;C:\Program Files (x86)\Windows Kits\10\Lib\10.0.10150.0\ucrt\x64
-if not exist "%REPO%build\icons" mkdir "%REPO%build\icons"
-copy /y "%REPO%icons\*.png" "%REPO%build\icons\" >nul
-pushd "%REPO%build"
-cl /nologo /EHsc /MD /O2 /DNDEBUG /DWIN32 /D_WINDOWS /DUNICODE /D_UNICODE /DNOMINMAX /DWINVER=0x0601 /D_WIN32_WINNT=0x0601 /I"%CEF_DIR%" /I"%CEF_DIR%\include" /I"%REPO%src" "%REPO%src\main.cpp" "%REPO%src\shell.cpp" /Fe"cexplore.exe" /link /SUBSYSTEM:WINDOWS "%CEF_DIR%\Release\libcef.lib" "%REPO%build\wr\*.obj" user32.lib gdi32.lib shell32.lib comctl32.lib ole32.lib advapi32.lib uxtheme.lib gdiplus.lib
-if errorlevel 1 (popd & exit /b 1)
-copy /y "%CEF_DIR%\Release\*.dll" "%REPO%build\" >nul
-copy /y "%CEF_DIR%\Release\*.bin" "%REPO%build\" >nul
-copy /y "%CEF_DIR%\Release\*.json" "%REPO%build\" >nul
-copy /y "%CEF_DIR%\Resources\*.pak" "%REPO%build\" >nul
-copy /y "%CEF_DIR%\Resources\*.dat" "%REPO%build\" >nul
-if not exist "%REPO%build\locales" xcopy /e /i /y "%CEF_DIR%\Resources\locales" "%REPO%build\locales" >nul
+set "ROOT=%~dp0"
+if not defined CE8_VCVARS set "CE8_VCVARS=F:\VS2022\vcvars64.bat"
+if not defined CEF_DIR if exist "F:\cef\cef_binary_119.4.7+g55e15c8+chromium-119.0.6045.199_windows64\Release\libcef.lib" set "CEF_DIR=F:\cef\cef_binary_119.4.7+g55e15c8+chromium-119.0.6045.199_windows64"
+if not defined CEF_DIR set "CEF_DIR=%ROOT%..\..\cef\cef_binary_119.4.7+g55e15c8+chromium-119.0.6045.199_windows64"
+call "%CE8_VCVARS%" || exit /b 1
+if not exist "%ROOT%build\temp" mkdir "%ROOT%build\temp" || exit /b 1
+pushd "%ROOT%build" || exit /b 1
+set "TEMP=%CD%\temp"
+set "TMP=%TEMP%"
+set "TMPDIR=%TEMP%"
+set "FLAGS=/nologo /EHsc /O2 /std:c++17 /utf-8 /DNDEBUG /DWIN32 /D_WINDOWS /DUNICODE /D_UNICODE /DNOMINMAX /DWINVER=0x0601 /D_WIN32_WINNT=0x0601"
+if exist "%ROOT%icons\*.png" (
+  if not exist icons mkdir icons
+  copy /y "%ROOT%icons\*.png" icons\ >nul || goto fail
+)
+cl %FLAGS% /MT "%ROOT%src\main.cpp" "%ROOT%src\shell.cpp" "%ROOT%src\aero.cpp" "%ROOT%src\commands.cpp" /Fe:cexplore.exe /link /MANIFEST:EMBED /SUBSYSTEM:WINDOWS,6.01 user32.lib gdi32.lib shell32.lib comctl32.lib ole32.lib advapi32.lib || goto fail
+if /i "%~1"=="shell" goto done
+if not exist "wr\*.obj" (echo Build the CEF wrapper first. & goto fail)
+cl %FLAGS% /MD /LD /DWRAPPING_CEF_SHARED /I"%CEF_DIR%" /I"%CEF_DIR%\include" "%ROOT%src\cef_engine.cpp" /Fe:ce8_engine.dll /link /MANIFEST:EMBED "%CEF_DIR%\Release\libcef.lib" wr\*.obj user32.lib gdi32.lib shell32.lib comctl32.lib ole32.lib advapi32.lib || goto fail
+for %%X in (dll bin json) do if exist "%CEF_DIR%\Release\*.%%X" copy /y "%CEF_DIR%\Release\*.%%X" . >nul || goto fail
+for %%X in (pak dat) do copy /y "%CEF_DIR%\Resources\*.%%X" . >nul || goto fail
+xcopy /e /i /y /q "%CEF_DIR%\Resources\locales" locales >nul || goto fail
+:done
+echo Built %CD%\cexplore.exe
 popd
-echo Done: %REPO%build\cexplore.exe
+exit /b 0
+:fail
+popd
+exit /b 1

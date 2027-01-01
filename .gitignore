@@ -48,3 +48,8 @@ dis.txt
 
 # ---- 本地交接文档（不提交 / 不上传） ----
 HANDOFF-GPT-6.3-Astra.md
+HANDOFF.md
+__pycache__/
+*.pyc
+*.jar
+downloads/

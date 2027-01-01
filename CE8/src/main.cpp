@@ -1,15 +1,26 @@
-// CE 8 - Chromium Explorer 8 (IE8 shell over Chromium/CEF)
-// Win32 window with IE8-style chrome: menu, toolbar, address bar, status bar.
-// The page area is a CEF browser hosted in a child window.
+﻿#include "shell.h"
+#include <shellapi.h>
 
-#include "shell.h"
+const ce8::Engine* LoadEngine() {
+  const std::wstring file = ModuleDir()+L"\\ce8_engine.dll";
+  HMODULE dll = LoadLibraryExW(file.c_str(),nullptr,LOAD_WITH_ALTERED_SEARCH_PATH);
+  if (!dll) return nullptr;
+  auto get = reinterpret_cast<ce8::GetEngine>(GetProcAddress(dll,"CE8_GetEngineV1"));
+  // The module stays mapped until process exit, including CEF's thread cleanup.
+  return get ? get() : nullptr;
+}
 
-HINSTANCE g_hInst = nullptr;
-
-int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
-                      LPTSTR lpCmdLine, int nCmdShow) {
-  g_hInst = hInstance;
-  // CEF sub-process dispatch is done inside Shell::Run (it calls CefExecuteProcess).
-  Shell shell(hInstance);
-  return shell.Run(nCmdShow, lpCmdLine);
+int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int show) {
+  int argc = 0;
+  LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(),&argc);
+  bool child = false;
+  for (int i=1; argv && i<argc; ++i)
+    if (wcsncmp(argv[i],L"--type=",7)==0 && argv[i][7]) child = true;
+  if (argv) LocalFree(argv);
+  if (child) {
+    const ce8::Engine* engine = LoadEngine();
+    return engine ? engine->run(instance,nullptr) : 1;
+  }
+  Shell shell(instance);
+  return shell.Run(show);
 }

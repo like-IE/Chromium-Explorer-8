@@ -1,0 +1,13 @@
+target_cpu = "x64"
+is_debug = false
+is_component_build = false
+is_official_build = false
+symbol_level = 0
+blink_symbol_level = 0
+v8_symbol_level = 0
+chrome_pgo_phase = 0
+use_remoteexec = false
+use_siso = false
+use_thin_lto = false
+concurrent_links = 1
+treat_warnings_as_errors = false
