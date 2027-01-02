@@ -32,7 +32,8 @@ class BuildTests(unittest.TestCase):
             build.main()
         self.assertEqual(events, ['sync', 'tools', 'deps'])
 
-    def test_gen_adds_icon_headers_before_gn_once(self):
+    @patch.object(build, 'ensure_dwrite_fake')
+    def test_gen_adds_icon_headers_before_gn_once(self, _):
         gfx = self.src / 'ui/gfx/BUILD.gn'
         gfx.parent.mkdir(parents=True)
         paint = b'    public_deps += [ "//cc/paint" ]'
@@ -64,6 +65,84 @@ class BuildTests(unittest.TestCase):
                 build.ensure_gfx_buildflags()
             self.assertEqual(gfx.read_bytes(), original)
 
+    def dwrite_fixture(self, nl=b'\n'):
+        root = self.src / 'content/test'
+        root.mkdir(parents=True, exist_ok=True)
+        header = root / 'dwrite_font_fake_sender_win.h'
+        source = header.with_suffix('.cc')
+        blobs = {
+            header: b'  void MatchUniqueFont(MatchUniqueFontCallback callback) override;\n',
+            source: (b'#include "base/strings/string_util.h"\n'
+                     b'  message_types_.push_back(MessageType::kMapCharacters);\n'
+                     b'  auto name = fonts_[0].font_name();\n'
+                     b'void FakeFontCollection::MatchUniqueFont(MatchUniqueFontCallback callback) {}\n'
+                     b'void Fallback(FallbackFamilyAndStyleForCodepointCallback callback) {}\n'),
+        }
+        for file, data in blobs.items():
+            file.write_bytes(data.replace(b'\n', nl))
+
+        def read_blob(command, cwd):
+            self.assertEqual(command[:3], [build.GIT, 'cat-file', 'blob'])
+            self.assertEqual(cwd, self.src)
+            revision, name = command[3].split(':')
+            self.assertEqual(revision, build.REVISION)
+            return blobs[cwd / name]
+        return header, source, blobs, read_blob
+
+    def test_dwrite_callbacks_ready_before_gn_and_repeated_gen_is_read_only(self):
+        for nl in (b'\n', b'\r\n'):
+            header, source, _, read_blob = self.dwrite_fixture(nl)
+
+            def check_gen(cmd):
+                self.assertEqual(cmd[:2], [build.GN, 'gen'])
+                h, cc = header.read_bytes(), source.read_bytes()
+                for data in (h, cc):
+                    self.assertEqual(data, nl.join(data.splitlines()) + nl)
+                for method in (b'GetUniqueFontLookupMode', b'GetUniqueNameLookupTableIfAvailable',
+                               b'GetUniqueNameLookupTable'):
+                    self.assertEqual(h.count(b'void ' + method + b'('), 1)
+                    self.assertEqual(h.count(method + b'Callback callback) override;'), 1)
+                    self.assertEqual(cc.count(b'FakeFontCollection::' + method + b'('), 1)
+                for result in (b'blink::mojom::UniqueFontLookupMode::kSingleLookups',
+                               b'false, base::ReadOnlySharedMemoryRegion()',
+                               b'base::ReadOnlySharedMemoryRegion()', b'base::File(), 0',
+                               b'blink::mojom::FallbackFamilyAndStyle::New("", 0, 0, 0)'):
+                    self.assertEqual(cc.count(b'std::move(callback).Run(' + result + b');'), 1)
+                guard = cc.index(b'if (fonts_.empty() || text.empty())')
+                before_access = cc[guard:cc.index(b'fonts_[0]')]
+                self.assertIn(b'UINT32_MAX, u"", text.size()', before_access)
+                self.assertIn(b'return;', before_access)
+
+            with self.subTest(newline=nl), patch.object(sys, 'argv', ['build.py', 'gen']), \
+                    patch.object(build.subprocess, 'check_output', side_effect=read_blob), \
+                    patch.multiple(build, configure=Mock(), verify_tree=Mock(), check_tools=Mock(),
+                                   check_dependencies=Mock(), stage=Mock(), ensure_gfx_buildflags=Mock(),
+                                   run=Mock(side_effect=check_gen)):
+                build.main()
+                with patch.object(Path, 'write_bytes', side_effect=AssertionError('redundant write')):
+                    build.main()
+                self.assertEqual(build.run.call_count, 2)
+
+    def test_dwrite_refuses_local_edits_or_changed_anchors_before_writing_either_file(self):
+        for problem in ('header', 'source', 'missing', 'duplicate', 'mixed', 'patched'):
+            header, source, blobs, read_blob = self.dwrite_fixture()
+            with self.subTest(problem=problem), \
+                    patch.object(build.subprocess, 'check_output', side_effect=read_blob):
+                if problem in ('missing', 'duplicate'):
+                    blobs[source] *= 0 if problem == 'missing' else 2
+                    source.write_bytes(blobs[source])
+                elif problem == 'mixed':
+                    source.write_bytes(blobs[source].replace(b'\n', b'\r\n', 1))
+                else:
+                    if problem == 'patched':
+                        build.ensure_dwrite_fake()
+                    path = header if problem == 'header' else source
+                    path.write_bytes(path.read_bytes() + b'// local edit\n')
+                original = [header.read_bytes(), source.read_bytes()]
+                with self.assertRaisesRegex(SystemExit, 'Unexpected DWrite fake'):
+                    build.ensure_dwrite_fake()
+                self.assertEqual([header.read_bytes(), source.read_bytes()], original)
+
     def test_compile_only_uses_checked_graph_and_propagates_job_count(self):
         self.out.mkdir(parents=True)
         with patch.object(sys, 'argv', ['build.py', 'compile', '-j', '3']), \
@@ -91,6 +170,7 @@ class BuildTests(unittest.TestCase):
     @patch.object(build, 'check_dependencies')
     @patch.object(build, 'stage')
     @patch.object(build, 'ensure_gfx_buildflags')
+    @patch.object(build, 'ensure_dwrite_fake')
     @patch.object(build, 'stage_abdm')
     @patch.object(build, 'stage_notices')
     def test_job_limits(self, *_):

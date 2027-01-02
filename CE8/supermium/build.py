@@ -299,6 +299,77 @@ def ensure_gfx_buildflags():
     path.write_bytes(data.replace(original, patched))
 
 
+def ensure_dwrite_fake():
+    # The pinned Mojo interface has three more methods than its test double.
+    # The fake has no unique-name index. Answer every request, including the
+    # existing synchronous stubs, using the proxy's normal "not found" values.
+    declarations = b"""  void GetUniqueFontLookupMode(
+      GetUniqueFontLookupModeCallback callback) override;
+  void GetUniqueNameLookupTableIfAvailable(
+      GetUniqueNameLookupTableIfAvailableCallback callback) override;
+  void GetUniqueNameLookupTable(
+      GetUniqueNameLookupTableCallback callback) override;
+"""
+    definitions = b"""void FakeFontCollection::GetUniqueFontLookupMode(
+    GetUniqueFontLookupModeCallback callback) {
+  std::move(callback).Run(blink::mojom::UniqueFontLookupMode::kSingleLookups);
+}
+
+void FakeFontCollection::GetUniqueNameLookupTableIfAvailable(
+    GetUniqueNameLookupTableIfAvailableCallback callback) {
+  std::move(callback).Run(false, base::ReadOnlySharedMemoryRegion());
+}
+
+void FakeFontCollection::GetUniqueNameLookupTable(
+    GetUniqueNameLookupTableCallback callback) {
+  std::move(callback).Run(base::ReadOnlySharedMemoryRegion());
+}
+
+"""
+    edits = {
+        'h': [(b'  void MatchUniqueFont(', declarations + b'  void MatchUniqueFont(')],
+        'cc': [
+            (b'#include "base/strings/string_util.h"',
+             b'#include "base/memory/read_only_shared_memory_region.h"\n'
+             b'#include "base/strings/string_util.h"'),
+            (b'  message_types_.push_back(MessageType::kMapCharacters);',
+             b"""  message_types_.push_back(MessageType::kMapCharacters);
+  if (fonts_.empty() || text.empty()) {
+    std::move(callback).Run(blink::mojom::MapCharactersResult::New(
+        UINT32_MAX, u"", text.size(), 1.0f, std::move(font_style)));
+    return;
+  }"""),
+            (b'void FakeFontCollection::MatchUniqueFont(',
+             definitions + b'void FakeFontCollection::MatchUniqueFont('),
+            (b'MatchUniqueFontCallback callback) {}',
+             b'MatchUniqueFontCallback callback) {\n  std::move(callback).Run(base::File(), 0);\n}'),
+            (b'FallbackFamilyAndStyleForCodepointCallback callback) {}',
+             b'FallbackFamilyAndStyleForCodepointCallback callback) {\n'
+             b'  std::move(callback).Run(blink::mojom::FallbackFamilyAndStyle::New("", 0, 0, 0));\n}'),
+        ],
+    }
+    # Compare both complete files against the pinned blobs before writing either.
+    # Accept our exact patch on repeated builds, including CRLF checkouts.
+    updates = {}
+    for suffix, replacements in edits.items():
+        name = 'content/test/dwrite_font_fake_sender_win.' + suffix
+        path = SRC / name
+        original = subprocess.check_output([GIT, 'cat-file', 'blob', REVISION + ':' + name], cwd=SRC)
+        patched = original
+        for before, after in replacements:
+            require(patched.count(before) == 1, 'Unexpected DWrite fake source: ' + name)
+            patched = patched.replace(before, after)
+        data = path.read_bytes()
+        if b'\r\n' in data:
+            original = original.replace(b'\n', b'\r\n')
+            patched = patched.replace(b'\n', b'\r\n')
+        if data != patched:
+            require(data == original, 'Unexpected DWrite fake edits: ' + name)
+            updates[path] = patched
+    for path, data in updates.items():
+        path.write_bytes(data)
+
+
 def stage():
     require_checkout()
     dest = SRC / 'ce8'
@@ -596,6 +667,7 @@ def main():
     else:
         stage()
         ensure_gfx_buildflags()
+        ensure_dwrite_fake()
         run([GN, 'gen', 'out/CE8', '--root-target=' + ROOT_TARGET,
              '--script-executable=' + sys.executable])
     if compiling:

@@ -37,7 +37,7 @@ Development has resumed. CE8 pairs a native Win32 shell with a pinned Supermium 
 
 1. `split` 的第 0 片先运行五组构建脚本测试，其他分片可同时准备环境。所有模式的 `build` 仍运行这五组测试。
 2. GN 生成后，从 `paint_vector_icon.obj` 的实际 Ninja 依赖中检查 Extensions 和 Widevine 两个生成头。Recorder 使用内核自带的 Node、Rollup WASM 和 Terser，先串行构建，再验证入口和 JavaScript 语法。失败时如已有输入，会在临时目录单独运行 Rollup 以记录退出码，原步骤仍然失败。
-3. 先编译 CE8 外壳、内核接入代码和上次失败的图标对象，并检查 x64 对象头。分片仅试编自己分到的对象，后续 Ninja 复用已有输出。汇总作业直接导入已校验的对象。其他源码、最终链接、打包和离线验收仍需通过。
+3. 先编译 CE8 外壳、内核接入代码、图标和 DirectWrite 字体测试替身，并检查 x64 对象头。生成 GN 文件前，构建脚本会核对固定提交中的字体测试替身源码，补齐缺少的 Mojo 接口和回调，保留正式字体代理和协议。分片仅试编自己分到的对象，后续 Ninja 复用已有输出。汇总作业直接导入已校验的对象。其他源码、最终链接、打包和离线验收仍需通过。
 
 ### 进度上报
 

@@ -167,6 +167,7 @@ def build_step(*args):
 
 
 GFX_OBJECT = 'obj/ui/gfx/gfx/paint_vector_icon.obj'
+DWRITE_FAKE_OBJECT = 'obj/content/test/test_support/dwrite_font_fake_sender_win.obj'
 
 
 def check_gfx_dependencies():
@@ -240,10 +241,10 @@ def compile_jobs():
 
 
 def compile_probe():
-    """Compile our integration code and the previous failure first, in place."""
+    """Compile our integration code and previous failures first, in place."""
     engine.configure()
     engine.verify_tree()
-    objects = {GFX_OBJECT}
+    objects = {GFX_OBJECT, DWRITE_FAKE_OBJECT}
     for name in ('ce8_engine', 'cexplore'):
         graph = (engine.OUT / 'obj/ce8' / (name + '.ninja')).read_bytes()
         found = {m[1].decode('ascii') for m in shards.EDGE.finditer(graph)
