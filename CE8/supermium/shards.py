@@ -22,6 +22,10 @@ def require(condition, reason):
         raise SystemExit(reason)
 
 
+def shard_index(name):
+    return int.from_bytes(hashlib.sha256(name.encode('ascii')).digest()[:4], 'big') % COUNT
+
+
 def partition(lines):
     """Use the actual target closure, not every test/host tool GN generated."""
     parts = [{} for _ in range(COUNT)]
@@ -38,7 +42,7 @@ def partition(lines):
         seen.add(name.lower())
         # Spread the large Blink and V8 targets across workers, independent of
         # the order in which GN enumerated their input files.
-        index = int.from_bytes(hashlib.sha256(match[1]).digest()[:4], 'big') % COUNT
+        index = shard_index(name)
         parts[index][name] = hashlib.sha256(line.rstrip(b'\r\n')).hexdigest()
     return parts
 
@@ -140,10 +144,14 @@ def write_objects(out, archive, part, key):
             check_object(data)
             digests[name] = hashlib.sha256(data).hexdigest()
             bundle.writestr(name, data)
+            if len(digests) % 100 == 1 and os.environ.get('CE8_PROGRESS') == '1':
+                print(f'CE8-COUNT [{len(digests)}/{len(part)}] objects archived', flush=True)
         bundle.writestr('manifest.json', json.dumps({'key': key, 'files': digests}))
+    if os.environ.get('CE8_PROGRESS') == '1':
+        print(f'CE8-COUNT [{len(part)}/{len(part)}] objects archived', flush=True)
 
 
-def restore_objects(out, archive, part, key):
+def restore_objects(out, archive, part, key, offset=0, total=None):
     # Derive destinations exclusively from the link job's own GN graph.
     with zipfile.ZipFile(archive) as bundle:
         require(len(bundle.infolist()) == len(part) + 1 and
@@ -152,7 +160,7 @@ def restore_objects(out, archive, part, key):
         manifest = json.loads(bundle.read('manifest.json'))
         require(manifest['key'] == key and manifest['files'].keys() == part.keys(),
                 'Mismatched CE8 run, compiler or command list')
-        for name in sorted(part):
+        for done, name in enumerate(sorted(part), offset + 1):
             path = local(out, name)
             path.parent.mkdir(parents=True, exist_ok=True)
             data = bundle.read(name)
@@ -161,6 +169,8 @@ def restore_objects(out, archive, part, key):
                     'Invalid shard object: ' + name)
             with path.open('xb') as dest:
                 dest.write(data)
+            if total and (done % 100 == 1 or done == total) and os.environ.get('CE8_PROGRESS') == '1':
+                print(f'CE8-COUNT [{done}/{total}] objects verified and imported', flush=True)
 
 
 def compile_part(ninja, out, jobs, downloads):
@@ -183,9 +193,12 @@ def assemble(ninja, out, downloads):
     expected = {prefix + str(i) for i in range(COUNT)}
     require({path.name for path in root.iterdir()} == expected, 'Incomplete CE8 shard set')
     key = identity(out, parts)
+    total = sum(map(len, parts))
+    offset = 0
     for i, part in enumerate(parts):
         archive = root / (prefix + str(i)) / 'objects.zip'
-        restore_objects(out, archive, part, key)
+        restore_objects(out, archive, part, key, offset, total)
+        offset += len(part)
         print(f'Checked {len(part)} objects from shard {i}', flush=True)
     directory = Path('ce8-assembly')
     link_graph(out, directory, set().union(*parts))

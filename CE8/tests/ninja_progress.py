@@ -88,7 +88,7 @@ class ReporterTests(unittest.TestCase):
         with patch.dict(os.environ, GH_TOKEN='unused', GITHUB_TOKEN='unused',
                         CE8_CHECK_TOKEN='unused'), redirect_stdout(messages):
             code = progress.compile_with_progress([sys.executable, '-I', '-B', '-c', script],
-                                                 reporter, output)
+                                                 [reporter], output)
         self.assertEqual(code, 17)
         self.assertEqual(output.getvalue(), b'raw\xff\nCE8-NINJA [8/10] LINK\r\nlast')
         self.assertEqual(check.send.call_args.args[0][3:], (8, 10))
@@ -98,11 +98,53 @@ class ReporterTests(unittest.TestCase):
     def test_disabled_reporting_keeps_build_output(self):
         output = BytesIO()
         self.assertEqual(progress.compile_with_progress(
-            [sys.executable, '-I', '-B', '-c', 'print(42)'], None, output), 0)
+            [sys.executable, '-I', '-B', '-c', 'print(42)'], [], output), 0)
         self.assertEqual(output.getvalue().strip(), b'42')
+
+    def test_ninja_and_object_transfer_use_independent_counters(self):
+        build = progress.Reporter(Mock())
+        archive = progress.Reporter(Mock(), progress.COUNT)
+        script = ("import os\nassert os.environ['CE8_PROGRESS'] == '1'\n"
+                  "print('CE8-NINJA [125/125] finished')\n"
+                  "print('CE8-COUNT [2/1] invalid')\n"
+                  "print('CE8-COUNT [4/58] archived')\n")
+        self.assertEqual(progress.compile_with_progress(
+            [sys.executable, '-I', '-B', '-c', script], [build, archive], BytesIO()), 0)
+        self.assertEqual(build.check.send.call_args.args[0][3:], (125, 125))
+        self.assertEqual(archive.check.send.call_args.args[0][3:], (4, 58))
 
 
 class CheckTests(unittest.TestCase):
+    @patch.object(progress, 'compile_with_progress', return_value=0)
+    def test_split_publishers_never_share_an_id_or_leak_their_token(self, execute):
+        env = dict(GITHUB_ACTIONS='true', GITHUB_REF='refs/heads/main', GITHUB_EVENT_NAME='workflow_dispatch',
+                   GITHUB_REPOSITORY=progress.REPOSITORY, GITHUB_SERVER_URL='https://github.com',
+                   GITHUB_SHA='a' * 40, GITHUB_RUN_ID='72', GITHUB_RUN_ATTEMPT='2', CE8_TARGET='split')
+        ids = set()
+        for shard in [None, *map(str, range(6))]:
+            steps = progress.OBJECT_STEPS if shard is not None else set(progress.PHASES) - {'shard', 'probe'}
+            for step in steps:
+                with patch.dict(os.environ, env, clear=True):
+                    if shard is not None:
+                        os.environ['CE8_SHARD'] = shard
+                    os.environ['CE8_CHECK_TOKEN'] = 'fixture'
+                    self.assertEqual(progress.main(step), 0)
+                    self.assertNotIn('CE8_CHECK_TOKEN', os.environ)
+                command, reporters, _ = execute.call_args.args
+                self.assertEqual(command, [sys.executable, '-B', 'ci.py', step])
+                self.assertEqual(len(reporters), 2 if step in ('shard', 'compile') else 1)
+                for reporter in reporters:
+                    key = reporter.check.external_id
+                    self.assertNotIn(key, ids)
+                    ids.add(key)
+                    if shard is not None:
+                        self.assertIn(':objects-' + shard + ':', key)
+        self.assertIn('ce8-ninja:72:2', ids)
+        self.assertIn('ce8-progress:72:2:build:restore', ids)
+        for index in ('', '00', '-1', '6', '0/1'):
+            with patch.dict(os.environ, dict(env, CE8_SHARD=index), clear=True), self.assertRaises(SystemExit):
+                progress.main('shard')
+
     @patch.object(progress.subprocess, 'run')
     def test_create_neutral_once_then_update_only_its_output(self, execute):
         execute.return_value = subprocess.CompletedProcess([], 0, b'12345678901\r\n')

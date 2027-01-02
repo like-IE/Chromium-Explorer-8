@@ -46,6 +46,13 @@ def require(condition, message):
         raise SystemExit(message)
 
 
+def progress(done, total):
+    # gclient disables its dynamic project count on non-interactive stdout.
+    # Report only completed, verifiable operations in the surrounding step.
+    if os.environ.get('CE8_PROGRESS') == '1':
+        print(f'CE8-COUNT [{done}/{total}] operations', flush=True)
+
+
 def run(args, cwd=SRC, capture=False):
     result = subprocess.run([str(x) for x in args], cwd=cwd, check=True,
                             text=True, encoding='utf8', errors='replace',
@@ -181,14 +188,17 @@ def client_config():
 def sync_dependencies(jobs):
     require_checkout()
     client_config()
+    progress(1, 5)
     # Use the pinned DEPS graph. Skip optional test hooks, landmines, and
     # machine-wide toolchain setup. The Windows hooks below are the ones used
     # by our standalone target with DEPOT_TOOLS_WIN_TOOLCHAIN=0.
     run([os.environ['COMSPEC'], '/d', '/c', DEPOT / 'gclient.bat', 'sync',
          '--no-history', '--nohooks', '--noprehooks', '-j', jobs], cwd=CHECKOUT)
+    progress(2, 5)
     verify_tree()
     require_checkout()
     update_versions(check_revisions())
+    progress(3, 5)
     rc = SRC / 'build/toolchain/win/rc/win/rc.exe'
     pin = rc.with_suffix('.exe.sha1')
     digest = pin.read_text(encoding='ascii').strip()
@@ -197,6 +207,7 @@ def sync_dependencies(jobs):
              '--no_resume', '--bucket', 'chromium-browser-clang/rc', '-s', pin])
     require(rc.is_file() and hashlib.sha1(rc.read_bytes()).hexdigest() == digest,
             'Chromium rc.exe does not match the source pin')
+    progress(4, 5)
 
 
 def check_revisions():
@@ -571,6 +582,8 @@ def main():
         return
     check_dependencies()
     if args.step in ('check', 'sync'):
+        if args.step == 'sync':
+            progress(5, 5)
         print('CE8 dependency checks passed', flush=True)
         return
     if args.step == 'notices':

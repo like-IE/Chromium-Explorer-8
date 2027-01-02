@@ -175,6 +175,11 @@ def runtime(root):
     return files
 
 
+def report(done, total):
+    if os.environ.get('CE8_PROGRESS') == '1':
+        print(f'CE8-COUNT [{done}/{total}] completed', flush=True)
+
+
 def pack(stub, files, output, *, regression=False):
     # Only the dedicated, visibly labelled regression wizard reads test payloads.
     if any(Path(n).name.lower() == 'libcef.dll' for n in files) != regression:
@@ -190,7 +195,7 @@ def pack(stub, files, output, *, regression=False):
         with stub.open('rb') as src, tmp.open('xb') as out:
             shutil.copyfileobj(src, out)
             start = out.tell()
-            for name, path in sorted(files.items()):
+            for done, (name, path) in enumerate(sorted(files.items()), 1):
                 validate(name)
                 with path.open('rb') as f:
                     digest = hashlib.file_digest(f, 'sha256').digest()
@@ -199,8 +204,11 @@ def pack(stub, files, output, *, regression=False):
                     out.write(struct.pack('<IQ32s', len(name), size, digest))
                     out.write(name.encode('ascii'))
                     shutil.copyfileobj(f, out, 1024 * 1024)
+                if done % 25 == 1 and done < len(files):
+                    report(done, len(files))
             out.write(struct.pack('<QI8s', start, len(files), b'CE8TST01' if regression else MAGIC))
         tmp.rename(output)
+        report(len(files), len(files))
 
 
 class Image(NamedTuple):

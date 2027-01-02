@@ -86,9 +86,10 @@ def reader():
     with urlopen(base + version, timeout=60) as response:
         require(response.read().splitlines() == [b'MAJOR=144', b'MINOR=0', b'BUILD=7559', b'PATCH=256'],
                 'Wrong Supermium version')
-    for name, digest in PE_FILES.items():
+    for index, (name, digest) in enumerate(PE_FILES.items(), 1):
         relative = 'third_party/pefile_py3/' + name
         fetch(base + relative, engine.SRC / relative, digest)
+        engine.progress(index, len(PE_FILES))
     print('Verified Supermium 144.0.7559.256 and PE reader', flush=True)
 
 
@@ -96,26 +97,45 @@ def run(*args):
     subprocess.run(args, cwd=ROOT, check=True)
 
 
+def script_tests():
+    # Run with the same clean checkout as the regular build. A test fixture's
+    # sample counts must never be mistaken for the suite's own progress.
+    suites = ('ninja_progress', 'shards', 'recorder', 'supermium_build', 'verify_offline_test')
+    env = os.environ.copy()
+    env.pop('CE8_PROGRESS', None)
+    env.pop('CE8_SHARD', None)
+    for index, name in enumerate(suites, 1):
+        subprocess.run([sys.executable, '-B', f'tests/{name}.py', '-v'],
+                       cwd=ROOT, env=env, check=True)
+        engine.progress(index, len(suites))
+
+
 def download_engine():
     work = downloader.WORK
     checkout(work / 'src', 'https://github.com/amir1376/ab-download-manager.git', downloader.ABI)
-    for repo, tag, name in (
+    engine.progress(1, 7)
+    for index, (repo, tag, name) in enumerate((
             ('JetBrains/kotlin', 'v2.5.0', downloader.KZIP),
-            ('amir1376/ab-download-manager', 'v1.12.0', downloader.AZIP)):
+            ('amir1376/ab-download-manager', 'v1.12.0', downloader.AZIP)), 2):
         url = f'https://github.com/{repo}/releases/download/{tag}/{name}'
         fetch(url, work / name, downloader.DIGESTS[name])
+        engine.progress(index, 7)
     with zipfile.ZipFile(work / downloader.KZIP) as archive:
         archive.extractall(work)
     # Use the pinned JDK to compile the worker as well as to link its JRE.
     jdk = jre.archive(True)
+    engine.progress(4, 7)
     with tempfile.TemporaryDirectory(dir=work) as tmp:
         with zipfile.ZipFile(jdk) as archive:
             archive.extractall(tmp)
         java, = Path(tmp).glob('*/bin/java.exe')
+        engine.progress(5, 7)
         env = dict(os.environ, JAVA_HOME=str(java.parents[1]),
                    PATH=str(java.parent) + os.pathsep + os.environ['PATH'])
         subprocess.run([sys.executable, '-B', 'abdm/build.py', '--win7'], cwd=ROOT, env=env, check=True)
+        engine.progress(6, 7)
     jre.build(False)
+    engine.progress(7, 7)
 
 
 def prepare_engine():
@@ -130,25 +150,50 @@ def prepare_engine():
     missing = [str(p) for p in required if not p.is_file() or not p.stat().st_size]
     require(not missing, 'Missing Windows build inputs:\n' + '\n'.join(missing))
     package.ucrt_files(engine.SDK)
+    engine.progress(1, 5)
     checkout(engine.DEPOT, 'https://chromium.googlesource.com/chromium/tools/depot_tools.git',
              DEPOT_REVISION)
+    engine.progress(2, 5)
     cmd = [os.environ['COMSPEC'], '/d', '/c']
-    for script in ('cipd_bin_setup.bat', 'bootstrap/win_tools.bat'):
+    for index, script in enumerate(('cipd_bin_setup.bat', 'bootstrap/win_tools.bat'), 3):
         run(*cmd, engine.DEPOT / script)
+        engine.progress(index, 5)
     checkout(engine.SRC, UPSTREAM, engine.REVISION)
+    engine.progress(5, 5)
 
 
 def build_step(*args):
     run(os.environ['COMSPEC'], '/d', '/c', 'supermium\\build.bat', *args)
 
 
+GFX_OBJECT = 'obj/ui/gfx/gfx/paint_vector_icon.obj'
+
+
+def check_gfx_dependencies():
+    # Check the *object's* closure, not the final link. A generated header in
+    # another target may exist by accident on a warm or differently ordered build.
+    with subprocess.Popen([engine.NINJA, '-t', 'commands', GFX_OBJECT],
+                          cwd=engine.OUT, stdout=subprocess.PIPE) as child:
+        headers = {line.split(b'--output ', 1)[1].split()[0] for line in child.stdout
+                   if b'write_buildflag_header.py --output ' in line}
+    require(child.returncode == 0, 'Cannot inspect the paint_vector_icon dependency graph')
+    for header in ('extensions/buildflags/buildflags.h', 'third_party/widevine/cdm/buildflags.h'):
+        require(header.encode('ascii') in headers, 'Missing paint_vector_icon dependency: ' + header)
+    print('Verified both chrome_paths.h generators for paint_vector_icon', flush=True)
+
+
 def generate_engine():
     build_step('gen')
+    engine.progress(1, 4)
     # Validate the manifest as soon as GN emits it, before any long compile.
     manifest = (engine.OUT / 'cexplore.runtime_deps').read_text(encoding='utf8')
     selected = package.browser_files(manifest.splitlines())
     print(f'Reviewed {len(selected)} browser runtime entries', flush=True)
+    engine.progress(2, 4)
+    check_gfx_dependencies()
+    engine.progress(3, 4)
     build_step('notices')
+    engine.progress(4, 4)
 
 
 DEVTOOLS = 'third_party/devtools-frontend/src'
@@ -194,6 +239,28 @@ def compile_jobs():
     return min(16, max(1, os.cpu_count() or 2))
 
 
+def compile_probe():
+    """Compile our integration code and the previous failure first, in place."""
+    engine.configure()
+    engine.verify_tree()
+    objects = {GFX_OBJECT}
+    for name in ('ce8_engine', 'cexplore'):
+        graph = (engine.OUT / 'obj/ce8' / (name + '.ninja')).read_bytes()
+        found = {m[1].decode('ascii') for m in shards.EDGE.finditer(graph)
+                 if m[1].startswith(f'obj/ce8/{name}/'.encode('ascii'))}
+        require(found, 'No CE8 compile edges for ' + name)
+        objects.update(found)
+    if os.environ.get('CE8_TARGET') == 'split':
+        index = int(os.environ['CE8_SHARD'])
+        objects = {name for name in objects if shards.shard_index(name) == index}
+    if objects:
+        subprocess.run([engine.NINJA, '-j', str(compile_jobs()), *sorted(objects)],
+                       cwd=engine.OUT, check=True)
+        for name in sorted(objects):
+            with (engine.OUT / name).open('rb') as stream:
+                shards.check_object(stream.read(20))
+
+
 def compile_shard():
     engine.configure()
     engine.verify_tree()
@@ -231,7 +298,7 @@ def full_engine(step='engine'):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     steps = {'pin': check_pin, 'reader': reader, 'downloader': download_engine,
-             'shard': compile_shard}
+             'probe': compile_probe, 'shard': compile_shard, 'checks': script_tests}
     parser.add_argument('step', choices=[*steps, 'engine', *ENGINE_STEPS])
     args = parser.parse_args()
     if args.step != 'pin':

@@ -16,7 +16,7 @@ on:
 
 permissions:
   contents: read
-  checks: write # One informational Ninja counter, never a build verdict.
+  checks: write # Numeric, neutral progress checks. Only the wrappers receive the token.
 
 concurrency:
   group: ce8-windows-${{ inputs.target }}
@@ -32,8 +32,9 @@ env:
 jobs:
   objects:
     if: github.repository == 'like-IE/Chromium-Explorer-8' && github.ref == 'refs/heads/main' && inputs.target == 'split'
-    permissions:
-      contents: read
+    name: objects (${{ matrix.shard }})
+    env:
+      CE8_SHARD: ${{ matrix.shard }}
     runs-on: windows-2022
     timeout-minutes: 355
     strategy:
@@ -56,19 +57,36 @@ jobs:
         run: ./ci_host.ps1
       - name: Verify the Supermium gitlink
         run: python -B ci.py pin
+      - name: Test GN staging and offline verification logic
+        if: matrix.shard == 0
+        env:
+          CE8_CHECK_TOKEN: ${{ github.token }}
+        run: python -I -B ninja_progress.py checks
       - name: Prepare the Windows toolchain and Supermium checkout
-        run: python -B ci.py prepare
+        env:
+          CE8_CHECK_TOKEN: ${{ github.token }}
+        run: python -I -B ninja_progress.py prepare
       - name: Sync pinned Supermium dependencies
-        run: python -B ci.py sync
+        env:
+          CE8_CHECK_TOKEN: ${{ github.token }}
+        run: python -I -B ninja_progress.py sync
       - name: Generate GN files and validate packaging inputs
-        run: python -B ci.py generate
+        env:
+          CE8_CHECK_TOKEN: ${{ github.token }}
+        run: python -I -B ninja_progress.py generate
       - name: Bundle and validate DevTools Recorder in isolation
         timeout-minutes: 20
-        run: python -B ci.py recorder
+        env:
+          CE8_CHECK_TOKEN: ${{ github.token }}
+        run: python -I -B ninja_progress.py recorder
+      - name: Compile CE8 and the vector icon first
+        env:
+          CE8_CHECK_TOKEN: ${{ github.token }}
+        run: python -I -B ninja_progress.py probe
       - name: Compile assigned Supermium objects
         env:
-          CE8_SHARD: ${{ matrix.shard }}
-        run: python -B ci.py shard
+          CE8_CHECK_TOKEN: ${{ github.token }}
+        run: python -I -B ninja_progress.py shard
       - name: Transfer only this shard for one day
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -113,24 +131,21 @@ jobs:
         shell: cmd
         run: call setup\build.bat test
       - name: Test GN staging and offline verification logic
-        run: |
-          python -B tests/ninja_progress.py -v
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python -B tests/shards.py -v
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python -B tests/recorder.py -v
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python -B tests/supermium_build.py -v
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python -B tests/verify_offline_test.py -v
+        env:
+          CE8_CHECK_TOKEN: ${{ github.token }}
+        run: python -I -B ninja_progress.py checks
       - name: Fetch and verify the pinned Supermium PE reader
         if: steps.host.outputs.full != 'True'
-        run: python -B ci.py reader
+        env:
+          CE8_CHECK_TOKEN: ${{ github.token }}
+        run: python -I -B ninja_progress.py reader
       - name: Test native installation and package boundaries
         if: steps.host.outputs.full != 'True'
         run: python -B tests/setup.py -v
       - name: Build ABDM, the CE8 worker and the private Java runtime
-        run: python -B ci.py downloader
+        env:
+          CE8_CHECK_TOKEN: ${{ github.token }}
+        run: python -I -B ninja_progress.py downloader
       - name: Compile native download windows
         shell: cmd
         run: call tests\download_window.bat
@@ -139,17 +154,30 @@ jobs:
         run: python -B tests/download_window.py -v
       - name: Prepare the Windows toolchain and Supermium checkout
         if: steps.host.outputs.full == 'True'
-        run: python -B ci.py prepare
+        env:
+          CE8_CHECK_TOKEN: ${{ github.token }}
+        run: python -I -B ninja_progress.py prepare
       - name: Sync pinned Supermium dependencies
         if: steps.host.outputs.full == 'True'
-        run: python -B ci.py sync
+        env:
+          CE8_CHECK_TOKEN: ${{ github.token }}
+        run: python -I -B ninja_progress.py sync
       - name: Generate GN files and validate packaging inputs
         if: steps.host.outputs.full == 'True'
-        run: python -B ci.py generate
+        env:
+          CE8_CHECK_TOKEN: ${{ github.token }}
+        run: python -I -B ninja_progress.py generate
       - name: Bundle and validate DevTools Recorder in isolation
         if: steps.host.outputs.full == 'True'
         timeout-minutes: 20
-        run: python -B ci.py recorder
+        env:
+          CE8_CHECK_TOKEN: ${{ github.token }}
+        run: python -I -B ninja_progress.py recorder
+      - name: Compile CE8 and the vector icon first
+        if: steps.host.outputs.full == 'True' && inputs.target != 'split'
+        env:
+          CE8_CHECK_TOKEN: ${{ github.token }}
+        run: python -I -B ninja_progress.py probe
       - name: Download objects from this run attempt
         if: inputs.target == 'split'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -164,10 +192,14 @@ jobs:
         run: python -I -B ninja_progress.py
       - name: Package the single-file offline installer
         if: steps.host.outputs.full == 'True'
-        run: python -B ci.py package
+        env:
+          CE8_CHECK_TOKEN: ${{ github.token }}
+        run: python -I -B ninja_progress.py package
       - name: Verify the offline installer
         if: steps.host.outputs.full == 'True'
-        run: python -B ci.py verify
+        env:
+          CE8_CHECK_TOKEN: ${{ github.token }}
+        run: python -I -B ninja_progress.py verify
       - name: Test the installer against the full checkout
         if: steps.host.outputs.full == 'True'
         run: python -B tests/setup.py -v

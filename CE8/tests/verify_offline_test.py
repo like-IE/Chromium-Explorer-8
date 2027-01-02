@@ -1,5 +1,7 @@
 """Exercise verification and publication boundaries without running any EXE."""
 import os
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 import shutil
 import subprocess
@@ -94,6 +96,19 @@ class VerifyTests(unittest.TestCase):
     def test_temporary_by_default(self):
         verify.verify(self.root, self.installer)
         self.assertFalse(self.dest.parent.exists())
+
+    def test_package_and_verification_progress_only_finish_on_success(self):
+        with patch.dict(os.environ, CE8_PROGRESS='1'), redirect_stdout(StringIO()) as output:
+            verify.package.pack(self.work / 'CE8SetupPreview.exe', self.files, self.work / 'other.exe')
+            self.assertIn('CE8-COUNT [4/4]', output.getvalue())
+            self.case = 'damage'
+            with self.assertRaises(verify.OfflineError):
+                verify.verify(self.root, self.installer)
+            self.assertIn('CE8-COUNT [4/6]', output.getvalue())
+            self.assertNotIn('CE8-COUNT [6/6]', output.getvalue())
+            self.case = ''
+            verify.verify(self.root, self.installer)
+            self.assertIn('CE8-COUNT [6/6]', output.getvalue())
 
     def test_bad_stub_or_marker(self):
         data = self.installer.read_bytes()

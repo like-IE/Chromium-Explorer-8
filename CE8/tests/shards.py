@@ -1,5 +1,7 @@
 """Offline checks for object-only Actions transfers and GN graph selection."""
 import os
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 import shutil
 import subprocess
@@ -51,6 +53,20 @@ class ShardTests(unittest.TestCase):
         self.assertEqual(len(parts), 6)
         self.assertEqual(parts, shards.partition(reversed(LINES)))
         self.assertCountEqual([name for part in parts for name in part], NAMES)
+
+    def test_early_suite_stops_at_first_failure_and_ignores_fixture_counts(self):
+        failed = subprocess.CalledProcessError(1, 'fixture')
+        with patch.dict(os.environ, CE8_PROGRESS='1', CE8_SHARD='0'), \
+                patch.object(subprocess, 'run', side_effect=[None, failed]) as run, \
+                redirect_stdout(StringIO()) as log, self.assertRaises(subprocess.CalledProcessError):
+            ci.script_tests()
+        self.assertEqual(run.call_count, 2)
+        self.assertIn('CE8-COUNT [1/5]', log.getvalue())
+        self.assertNotIn('[2/5]', log.getvalue())
+        for call in run.call_args_list:
+            self.assertNotIn('CE8_PROGRESS', call.kwargs['env'])
+            self.assertNotIn('CE8_SHARD', call.kwargs['env'])
+            self.assertTrue(call.kwargs['check'])
 
     def test_unknown_empty_and_ambiguous_plans_are_rejected(self):
         for lines in (LINES + [LINES[0]], LINES + [command('obj/../x.obj')],
@@ -155,6 +171,63 @@ class ShardTests(unittest.TestCase):
                 flags = ['--from-shards'] if mode == 'split' else []
                 step.assert_called_once_with('compile', '-j', '4', *flags)
         self.assertNotIn('shard', ci.ENGINE_STEPS)
+
+    def test_gfx_check_requires_both_generators_in_the_object_closure(self):
+        commands = [b'python ../../build/write_buildflag_header.py --output ' + path +
+                    b'/buildflags.h --rulename target --gen-dir gen\r\n'
+                    for path in (b'extensions/buildflags', b'third_party/widevine/cdm')]
+        with patch.object(subprocess, 'Popen') as execute:
+            child = execute.return_value.__enter__.return_value
+            child.returncode = 0
+            for missing in range(2):
+                child.stdout = [commands[1 - missing], b'compiler /Igen ' + commands[missing].split()[3]]
+                with self.assertRaisesRegex(SystemExit, 'Missing paint_vector_icon dependency'):
+                    ci.check_gfx_dependencies()
+            child.stdout = commands
+            ci.check_gfx_dependencies()
+            execute.assert_called_with([ci.engine.NINJA, '-t', 'commands', ci.GFX_OBJECT],
+                                       cwd=ci.engine.OUT, stdout=subprocess.PIPE)
+            child.returncode = 1
+            with self.assertRaisesRegex(SystemExit, 'Cannot inspect'):
+                ci.check_gfx_dependencies()
+
+    def test_probes_use_original_ninja_edges_once_only_on_their_own_shard(self):
+        root = self.out / 'obj/ce8'
+        root.mkdir(parents=True)
+        targets = [ci.GFX_OBJECT]
+        for name in ('ce8_engine', 'cexplore'):
+            names = [f'obj/ce8/{name}/source{i}.obj' for i in range(20)]
+            targets.extend(names)
+            edges = [f'build {obj}: cxx input.cc\r\n  flags = /O2\r\n' for obj in names]
+            edges.append('build ignored.dll: link other.obj\r\n')
+            (root / (name + '.ninja')).write_bytes(''.join(edges).encode('ascii'))
+        for target in targets:
+            (self.out / target).parent.mkdir(exist_ok=True, parents=True)
+            (self.out / target).write_bytes(DATA)
+        with patch.multiple(ci.engine, OUT=self.out, configure=Mock(), verify_tree=Mock()), \
+                patch.object(subprocess, 'run') as execute, patch.object(ci, 'compile_jobs', return_value=4):
+            for i in range(6):
+                with patch.dict(os.environ, CE8_TARGET='split', CE8_SHARD=str(i)):
+                    ci.compile_probe()
+                expected = sorted(t for t in targets if shards.shard_index(t) == i)
+                execute.assert_called_once_with([ci.engine.NINJA, '-j', '4', *expected],
+                                                cwd=self.out, check=True)
+                execute.reset_mock()
+            with patch.dict(os.environ, CE8_TARGET='auto'):
+                ci.compile_probe()
+                self.assertEqual(execute.call_args.args[0][3:], sorted(targets))
+                (self.out / ci.GFX_OBJECT).write_bytes(b'')
+                with self.assertRaisesRegex(SystemExit, 'Expected a Windows x64 object'):
+                    ci.compile_probe()
+
+    def test_transfer_reports_verified_objects_across_shard_boundaries(self):
+        log = StringIO()
+        with patch.dict(os.environ, CE8_PROGRESS='1'), redirect_stdout(log):
+            shards.write_objects(self.out, self.archive, self.part, 'key')
+            shards.restore_objects(self.dest, self.archive, self.part, 'key', 99, 100)
+        self.assertIn('CE8-COUNT [1/1]', log.getvalue())
+        self.assertIn('CE8-COUNT [100/100]', log.getvalue())
+        self.assertNotIn(NAMES[0], log.getvalue())
 
 
 @unittest.skipUnless(ci.engine.NINJA.is_file() and (ci.engine.SRC / shards.CLANG).is_file(),

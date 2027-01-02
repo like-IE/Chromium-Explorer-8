@@ -94,6 +94,7 @@ def verify(root, installer, keep=None):
     check(package.REQUIRED <= files.keys() and all(p.is_file() for p in files.values()),
           'Incomplete build output')
     expected = {name: digest(path) for name, path in files.items()}
+    package.report(1, 6)
     with tempfile.TemporaryDirectory(dir=parent) as td:
         work = Path(td)
         env = environment(work)
@@ -103,6 +104,7 @@ def verify(root, installer, keep=None):
         shutil.copyfile(installer, exe)
         check_package(exe, files)
         checksum = digest(exe)
+        package.report(2, 6)
         dest = work / 'Chromium Explorer 8'
         test = BUILD / 'setup_test.exe'
 
@@ -116,16 +118,20 @@ def verify(root, installer, keep=None):
             return result
 
         run([test, 'wizard', exe, dest], 360)
+        package.report(3, 6)
         run([test, 'verify', exe, dest], 60, 3)
         check(not any(work.glob('*.install-*')), 'Leftover installation staging directory')
+        package.report(4, 6)
         actual = {p.relative_to(dest).as_posix(): digest(p) for p in dest.rglob('*') if p.is_file()}
         check(actual == expected, 'Installed inventory or SHA-256 mismatch')
+        package.report(5, 6)
         # Only launch Java after checking every installed byte against the reviewed output.
         check_download_runtime(dest, env, run)
         check(list(source.iterdir()) == [exe], 'Unexpected sidecar in installer directory')
         if keep:
             # Windows rename refuses an existing destination, including a late collision.
             dest.rename(keep)
+        package.report(6, 6)
         return len(actual), checksum
 
 
