@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: Build on standard Windows, or explicitly opt into a dedicated runner
+        description: Select Windows workers (split uses six shards and a final job)
         type: choice
         required: true
         default: auto
@@ -12,6 +12,7 @@ on:
           - auto
           - components
           - dedicated
+          - split
 
 permissions:
   contents: read
@@ -21,19 +22,26 @@ concurrency:
   group: ce8-windows-${{ inputs.target }}
   cancel-in-progress: false
 
+env:
+  PYTHONUTF8: '1'
+  PYTHONDONTWRITEBYTECODE: '1'
+  PYTHONNOUSERSITE: '1'
+  GIT_TERMINAL_PROMPT: '0'
+  CE8_TARGET: ${{ inputs.target }}
+
 jobs:
-  build:
-    if: github.repository == 'like-IE/Chromium-Explorer-8' && github.ref == 'refs/heads/main'
-    runs-on: ${{ inputs.target == 'dedicated' && fromJSON('["self-hosted","Windows","X64","ce8-supermium"]') || 'windows-2022' }}
-    timeout-minutes: ${{ inputs.target == 'dedicated' && 1440 || 355 }}
+  objects:
+    if: github.repository == 'like-IE/Chromium-Explorer-8' && github.ref == 'refs/heads/main' && inputs.target == 'split'
+    permissions:
+      contents: read
+    runs-on: windows-2022
+    timeout-minutes: 355
+    strategy:
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
     defaults:
       run:
         working-directory: CE8
-    env:
-      PYTHONUTF8: '1'
-      PYTHONDONTWRITEBYTECODE: '1'
-      PYTHONNOUSERSITE: '1'
-      GIT_TERMINAL_PROMPT: '0'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -45,28 +53,54 @@ jobs:
       - name: Locate VS 2022 and measure free disk space
         id: host
         shell: pwsh
+        run: ./ci_host.ps1
+      - name: Verify the Supermium gitlink
+        run: python -B ci.py pin
+      - name: Prepare the Windows toolchain and Supermium checkout
+        run: python -B ci.py prepare
+      - name: Sync pinned Supermium dependencies
+        run: python -B ci.py sync
+      - name: Generate GN files and validate packaging inputs
+        run: python -B ci.py generate
+      - name: Bundle and validate DevTools Recorder in isolation
+        timeout-minutes: 20
+        run: python -B ci.py recorder
+      - name: Compile assigned Supermium objects
         env:
-          TARGET: ${{ inputs.target }}
-        run: |
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $vs = & $vswhere -latest -products '*' -version '[17.0,18.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          if (!$vs) { throw 'Visual Studio 2022 x64 tools are required' }
-          $sdk = "${env:ProgramFiles(x86)}\Windows Kits\10"
-          $downloads = Join-Path $env:RUNNER_TEMP 'ce8'
-          $cache = New-Item -ItemType Directory -Path "$downloads\toolcache" -Force
-          $free = [math]::Floor($cache.PSDrive.Free / 1GB)
-          $full = $env:TARGET -eq 'dedicated' -or ($env:TARGET -eq 'auto' -and $free -ge 105)
-          "full=$full" >> $env:GITHUB_OUTPUT
-          "CE8_VS_ROOT=$vs" >> $env:GITHUB_ENV
-          "CE8_VCVARS=$vs\VC\Auxiliary\Build\vcvars64.bat" >> $env:GITHUB_ENV
-          "CE8_WINDOWS_SDK=$sdk" >> $env:GITHUB_ENV
-          "CE8_DOWNLOADS=$downloads" >> $env:GITHUB_ENV
-          "CE8_ABDM=$cache\ce8-abdm\win7" >> $env:GITHUB_ENV
-          "CE8_JAVA_HOME=$cache\ce8-abdm\win7\abdm\jre" >> $env:GITHUB_ENV
-          "Windows x64, $env:NUMBER_OF_PROCESSORS logical CPUs, $free GiB free. Full engine requested after preflight = $full." | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
-          if (!$full) {
-            'Component build only. No browser DLL or offline installer will be produced.' | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
-          }
+          CE8_SHARD: ${{ matrix.shard }}
+        run: python -B ci.py shard
+      - name: Transfer only this shard for one day
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ce8-objects-${{ github.run_attempt }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/ce8/objects.zip
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  build:
+    needs: objects
+    if: >-
+      !cancelled() && github.repository == 'like-IE/Chromium-Explorer-8' && github.ref == 'refs/heads/main' &&
+      ((inputs.target == 'split' && needs.objects.result == 'success') ||
+       (inputs.target != 'split' && needs.objects.result == 'skipped'))
+    runs-on: ${{ inputs.target == 'dedicated' && fromJSON('["self-hosted","Windows","X64","ce8-supermium"]') || 'windows-2022' }}
+    timeout-minutes: ${{ inputs.target == 'dedicated' && 1440 || 355 }}
+    defaults:
+      run:
+        working-directory: CE8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          submodules: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.11'
+      - name: Locate VS 2022 and measure free disk space
+        id: host
+        shell: pwsh
+        run: ./ci_host.ps1
       - name: Verify the Supermium gitlink
         run: python -B ci.py pin
       - name: Compile the Win32 shell
@@ -81,6 +115,8 @@ jobs:
       - name: Test GN staging and offline verification logic
         run: |
           python -B tests/ninja_progress.py -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B tests/shards.py -v
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -B tests/recorder.py -v
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -114,6 +150,13 @@ jobs:
         if: steps.host.outputs.full == 'True'
         timeout-minutes: 20
         run: python -B ci.py recorder
+      - name: Download objects from this run attempt
+        if: inputs.target == 'split'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ce8-objects-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/ce8/parts
+          digest-mismatch: error
       - name: Compile Supermium 144 with Ninja
         if: steps.host.outputs.full == 'True'
         env:

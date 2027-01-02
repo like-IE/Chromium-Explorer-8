@@ -14,6 +14,7 @@ import zipfile
 from abdm import build as downloader
 from abdm import jre
 from supermium import build as engine
+from supermium import shards
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / 'setup'))
@@ -189,9 +190,19 @@ def recorder_bundle():
     print(f'Validated DevTools Recorder ({output.stat().st_size} bytes)', flush=True)
 
 
+def compile_jobs():
+    return min(16, max(1, os.cpu_count() or 2))
+
+
+def compile_shard():
+    engine.configure()
+    engine.verify_tree()
+    shards.compile_part(engine.NINJA, engine.OUT, compile_jobs(), engine.DOWNLOADS)
+
+
 def compile_engine():
-    jobs = min(16, max(1, os.cpu_count() or 2))
-    build_step('compile', '-j', str(jobs))
+    flags = ['--from-shards'] if os.environ.get('CE8_TARGET') == 'split' else []
+    build_step('compile', '-j', str(compile_jobs()), *flags)
 
 
 ENGINE_STEPS = {
@@ -219,7 +230,8 @@ def full_engine(step='engine'):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    steps = {'pin': check_pin, 'reader': reader, 'downloader': download_engine}
+    steps = {'pin': check_pin, 'reader': reader, 'downloader': download_engine,
+             'shard': compile_shard}
     parser.add_argument('step', choices=[*steps, 'engine', *ENGINE_STEPS])
     args = parser.parse_args()
     if args.step != 'pin':

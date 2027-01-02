@@ -546,7 +546,12 @@ def main():
     parser.add_argument('step', choices=['tools', 'sync', 'stage', 'check', 'gen', 'build',
                                          'compile', 'notices'])
     parser.add_argument('-j', type=int, help='Parallel jobs (CE8_NINJA_JOBS overrides build only)')
+    parser.add_argument('--from-shards', action='store_true',
+                        help='Consume checked objects from this split Actions run')
     args = parser.parse_args()
+    if args.from_shards:
+        require(args.step == 'compile' and os.environ.get('GITHUB_ACTIONS') == 'true'
+                and os.environ.get('CE8_TARGET') == 'split', 'Expected the split compile job')
     compiling = args.step in ('build', 'compile')
     if args.j is None:
         args.j = (os.cpu_count() or 1) if compiling else 2
@@ -582,8 +587,12 @@ def main():
              '--script-executable=' + sys.executable])
     if compiling:
         stage_abdm()
+        graph = []
+        if args.from_shards:
+            import shards
+            graph = ['-f', shards.assemble(NINJA, OUT, DOWNLOADS)]
         print(f'Ninja -j {args.j}', flush=True)
-        run([NINJA, '-C', 'out/CE8', '-j', args.j, 'ce8:cexplore'])
+        run([NINJA, '-C', 'out/CE8', *graph, '-j', args.j, 'ce8:cexplore'])
         for file in ('cexplore.exe', 'ce8_engine.dll', 'content_shell.pak', 'icudtl.dat',
                      'cexplore.runtime_deps'):
             require((OUT / file).is_file(), 'Missing runtime file ' + file)
