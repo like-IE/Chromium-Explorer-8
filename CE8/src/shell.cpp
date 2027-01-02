@@ -171,7 +171,7 @@ void Shell::StartEngine() {
         static_cast<Shell*>(ctx)->Post({kind,hwnd,value,text?text:L"",detail?detail:L""});
       },KeyCommand,path.c_str()};
       // Publication is synchronized by Post/DrainEvents' mutex at Ready.
-      engine_ = api;
+      submit_ = api->submit;
       result = api->run(instance_,&host);
     } else result = GetLastError();
     Post({ce8::Ended,nullptr,result,api?L"浏览器内核已退出":L"无法加载 ce8_engine.dll 或其依赖项",L""});
@@ -180,7 +180,7 @@ void Shell::StartEngine() {
 
 void Shell::Send(ce8::Action cmd, const Tab& tab, int value, const std::wstring& text) {
   if (state_==State::Running && (tab.live || cmd==ce8::Create))
-    engine_->submit(cmd,tab.host,value,text.c_str());
+    submit_(cmd,tab.host,value,text.c_str());
 }
 
 void Shell::SubmitTab(Tab& tab) {
@@ -194,7 +194,7 @@ void Shell::FinishClose() {
   if (!closing_ || outstanding_) return;
   if (state_==State::Running) {
     state_ = State::Stopping;
-    engine_->submit(ce8::Quit,nullptr,0,L"");
+    submit_(ce8::Quit,nullptr,0,L"");
   } else if (state_==State::Waiting || state_==State::Failed) {
     DestroyWindow(window_);
   }
@@ -234,7 +234,7 @@ void Shell::ApplyEvent(const Event& e) {
   }
   if (e.kind==ce8::Ended) {
     if (worker_.joinable()) worker_.join();
-    engine_ = nullptr;
+    submit_ = nullptr;
     capabilities_ = 0;
     state_ = State::Failed;
     engineName_.clear();
@@ -273,7 +273,7 @@ void Shell::ApplyEvent(const Event& e) {
     auto it = std::find(retired_.begin(),retired_.end(),e.host);
     if (it!=retired_.end()) {
       if (capabilities_ & ce8::ExplicitClose) {
-        engine_->submit(ce8::ClosePage,e.host,0,L"");
+        submit_(ce8::ClosePage,e.host,0,L"");
         return;
       }
       DestroyWindow(*it);

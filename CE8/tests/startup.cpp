@@ -253,6 +253,12 @@ const ce8::Engine* LoadEngine() {
   return &engine;
 }
 int main() {
+  const ce8::Engine no_run = {nullptr, Submit};
+  const ce8::Engine no_submit = {Run, nullptr};
+  const ce8::Engine valid = {Run, Submit};
+  check(!ce8::IsValidEngine(nullptr) && !ce8::IsValidEngine(&no_run) &&
+        !ce8::IsValidEngine(&no_submit) && ce8::IsValidEngine(&valid),
+        "require both V1 entry points before starting the engine");
   frameThread = GetCurrentThreadId();
   releaseEngine=CreateEventW(nullptr,FALSE,FALSE,nullptr);
   created=CreateEventW(nullptr,FALSE,FALSE,nullptr);

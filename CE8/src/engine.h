@@ -1,5 +1,11 @@
 #pragma once
 #include <windows.h>
+#include <type_traits>
+
+// Only the Supermium build has Chromium's pointer annotations.
+#if __has_include("base/memory/raw_ptr_exclusion.h")
+#include "base/memory/raw_ptr_exclusion.h"
+#endif
 
 // Keep the boundary free of C++ library types. MSVC and Chromium's clang/libc++
 // build use different runtimes. The receiver copies text before returning.
@@ -28,6 +34,11 @@ enum Action {
 using Notify = void (*)(void*, EventType, HWND, int, const wchar_t*, const wchar_t*);
 using Key = int (*)(int, bool, bool, bool);
 struct Host {
+  // V1 passes the shell's address unchanged to notify(). The shell joins
+  // the engine thread before destruction. Keep the DLL ABI a plain void*.
+#ifdef RAW_PTR_EXCLUSION
+  RAW_PTR_EXCLUSION
+#endif
   void* context;
   Notify notify;
   Key shortcut;
@@ -38,5 +49,12 @@ struct Engine {
   int (*run)(HINSTANCE, const Host*);
   void (*submit)(Action, HWND, int, const wchar_t*);
 };
+// Check the V1 layout in both the MSVC and Chromium builds.
+static_assert(std::is_same_v<decltype(Host::context), void*>);
+static_assert(std::is_trivially_copyable_v<Host> && sizeof(Host) == 4 * sizeof(void*));
+static_assert(std::is_trivially_copyable_v<Engine> && sizeof(Engine) == 2 * sizeof(void*));
 using GetEngine = const Engine* (*)();
+inline bool IsValidEngine(const Engine* api) {
+  return api && api->run && api->submit;
+}
 }  // namespace ce8

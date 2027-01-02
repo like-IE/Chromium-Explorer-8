@@ -56,7 +56,8 @@ class Shell {
   enum class State { Waiting, Starting, Running, Stopping, Failed };
   State state_ = State::Waiting;
   std::thread worker_;
-  const ce8::Engine* engine_ = nullptr;
+  // The DLL stays loaded for the process lifetime. Only submit crosses threads.
+  decltype(ce8::Engine::submit) submit_ = nullptr;
   int capabilities_ = 0;
   std::wstring engineName_, engineError_;
   void StartEngine();

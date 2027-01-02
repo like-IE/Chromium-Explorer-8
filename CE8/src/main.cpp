@@ -7,7 +7,13 @@ const ce8::Engine* LoadEngine() {
   if (!dll) return nullptr;
   auto get = reinterpret_cast<ce8::GetEngine>(GetProcAddress(dll,"CE8_GetEngineV1"));
   // The module stays mapped until process exit, including CEF's thread cleanup.
-  return get ? get() : nullptr;
+  if (!get) return nullptr;
+  const ce8::Engine* api = get();
+  if (!ce8::IsValidEngine(api)) {
+    SetLastError(ERROR_INVALID_FUNCTION);
+    return nullptr;
+  }
+  return api;
 }
 
 int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, LPWSTR, int show) {
