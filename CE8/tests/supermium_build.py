@@ -32,6 +32,38 @@ class BuildTests(unittest.TestCase):
             build.main()
         self.assertEqual(events, ['sync', 'tools', 'deps'])
 
+    def test_gen_adds_icon_headers_before_gn_once(self):
+        gfx = self.src / 'ui/gfx/BUILD.gn'
+        gfx.parent.mkdir(parents=True)
+        paint = b'    public_deps += [ "//cc/paint" ]'
+        harfbuzz = b'    deps += [ "//third_party/harfbuzz-ng" ]'
+        other = b'\nsource_set("other") {\n' + harfbuzz + b'\n}\n'
+        for nl in (b'\n', b'\r\n'):
+            with self.subTest(newline=nl), patch.object(sys, 'argv', ['build.py', 'gen']), \
+                    patch.multiple(build, configure=Mock(), verify_tree=Mock(), check_tools=Mock(),
+                                   check_dependencies=Mock(), stage=Mock(), run=Mock()):
+                gfx.write_bytes(paint + nl + harfbuzz + other)
+                at_gen = []
+                build.run.side_effect = lambda cmd: at_gen.append((cmd[:2], gfx.read_bytes()))
+                build.main()
+                with patch.object(Path, 'write_bytes', side_effect=AssertionError('redundant write')):
+                    build.main()
+                expected = nl.join([paint, b'    deps += [', b'      "//extensions/buildflags",',
+                                    b'      "//third_party/harfbuzz-ng",',
+                                    b'      "//third_party/widevine/cdm:buildflags",', b'    ]'])
+                self.assertEqual(at_gen, [([build.GN, 'gen'], expected + other)] * 2)
+
+    def test_gfx_patch_rejects_unexpected_or_ambiguous_input(self):
+        gfx = self.src / 'ui/gfx/BUILD.gn'
+        gfx.parent.mkdir(parents=True)
+        paint = b'    public_deps += [ "//cc/paint" ]\n'
+        for original in (paint + b'    deps += [ "//local" ]\n',
+                         (paint + b'    deps += [ "//third_party/harfbuzz-ng" ]\n') * 2):
+            gfx.write_bytes(original)
+            with self.assertRaisesRegex(SystemExit, '//ui/gfx'):
+                build.ensure_gfx_buildflags()
+            self.assertEqual(gfx.read_bytes(), original)
+
     def test_compile_only_uses_checked_graph_and_propagates_job_count(self):
         self.out.mkdir(parents=True)
         with patch.object(sys, 'argv', ['build.py', 'compile', '-j', '3']), \
@@ -58,6 +90,7 @@ class BuildTests(unittest.TestCase):
     @patch.object(build, 'check_tools')
     @patch.object(build, 'check_dependencies')
     @patch.object(build, 'stage')
+    @patch.object(build, 'ensure_gfx_buildflags')
     @patch.object(build, 'stage_abdm')
     @patch.object(build, 'stage_notices')
     def test_job_limits(self, *_):

@@ -1,7 +1,6 @@
 """Build CE8 against an existing, pinned, unmanaged Supermium checkout."""
 import argparse
 import ast
-import ctypes
 import datetime
 import hashlib
 import os
@@ -61,6 +60,7 @@ def copy(src, dst):
 
 
 def configure():
+    import ctypes
     ctypes.windll.kernel32.SetErrorMode(0x8003)
     home = CACHE / 'home'
     for path in (home, home / 'AppData/Local', home / 'AppData/Roaming'):
@@ -263,6 +263,29 @@ def check_dependencies():
         if not (SRC / path).is_file():
             missing.append(path)
     require(not missing, 'Incomplete checkout:\n' + '\n'.join(missing))
+
+
+def ensure_gfx_buildflags():
+    # Supermium's paint_vector_icon.cc includes chrome_paths.h. The stock
+    # //ui/gfx target has no ordering edge to two of its generated headers.
+    path = SRC / 'ui/gfx/BUILD.gn'
+    data = path.read_bytes()
+    newline = b'\r\n' if b'\r\n' in data else b'\n'
+    paint = b'    public_deps += [ "//cc/paint" ]'
+    original = newline.join([paint, b'    deps += [ "//third_party/harfbuzz-ng" ]'])
+    patched = newline.join([
+        paint,
+        b'    deps += [',
+        b'      "//extensions/buildflags",',
+        b'      "//third_party/harfbuzz-ng",',
+        b'      "//third_party/widevine/cdm:buildflags",',
+        b'    ]',
+    ])
+    require(data.count(paint) == 1, 'Unexpected //ui/gfx paint dependencies')
+    if patched in data:
+        return
+    require(original in data, 'Unexpected //ui/gfx dependencies for paint_vector_icon.cc')
+    path.write_bytes(data.replace(original, patched))
 
 
 def stage():
@@ -554,6 +577,7 @@ def main():
             require((OUT / name).is_file(), 'Run the generate step first: missing ' + name)
     else:
         stage()
+        ensure_gfx_buildflags()
         run([GN, 'gen', 'out/CE8', '--root-target=' + ROOT_TARGET,
              '--script-executable=' + sys.executable])
     if compiling:
