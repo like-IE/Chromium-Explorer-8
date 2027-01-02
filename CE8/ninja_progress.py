@@ -11,6 +11,10 @@ import time
 
 REPOSITORY = 'like-IE/Chromium-Explorer-8'
 INTERVAL = 30
+# A loaded Windows runner can take several seconds just to start gh. Keep
+# publishing off the build thread, but allow the in-flight request to finish.
+REQUEST_TIMEOUT = 15
+MAX_RETRY = 120
 PREFIX = 'CE8-NINJA [%f/%t] '
 COUNTER = re.compile(rb'\[([0-9]{1,9})/([1-9][0-9]{0,8})\] ')
 NINJA = b'CE8-NINJA '
@@ -64,7 +68,7 @@ class Check:
             ['gh', 'api', '--hostname', 'github.com', '--method', method,
              path, '--input', '-', '--jq', '.id'],
             input=json.dumps(data).encode('ascii'), stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, timeout=5,
+            stderr=subprocess.DEVNULL, timeout=REQUEST_TIMEOUT,
             env=dict(os.environ, GH_TOKEN=self.token, GH_PROMPT_DISABLED='1',
                      GH_NO_UPDATE_NOTIFIER='1', GH_NO_EXTENSION_UPDATE_NOTIFIER='1',
                      GH_DEBUG='', GH_PAGER=''))
@@ -119,10 +123,12 @@ class Reporter:
                 try:
                     self.check.send(sample)
                     sent, retry = sample, INTERVAL
-                except (OSError, subprocess.TimeoutExpired, ValueError):
+                except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
                     if retry == INTERVAL:
-                        print('CE8: progress unavailable; continuing the build.', flush=True)
-                    retry = min(300, retry * 2)
+                        # Do not print subprocess arguments, response bodies, or credentials.
+                        reason = 'timeout' if isinstance(exc, subprocess.TimeoutExpired) else 'request failed'
+                        print(f'CE8: progress unavailable ({reason}); continuing the build.', flush=True)
+                    retry = min(MAX_RETRY, retry * 2)
             if final:
                 return
             self.stop.wait(retry)
@@ -130,7 +136,7 @@ class Reporter:
     def finish(self):
         self.stop.set()
         self.ready.set()
-        self.worker.join(timeout=6)
+        self.worker.join(timeout=REQUEST_TIMEOUT + 1)
 
 
 def compile_with_progress(command, reporters, output):

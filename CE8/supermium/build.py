@@ -348,26 +348,42 @@ void FakeFontCollection::GetUniqueNameLookupTable(
              b'  std::move(callback).Run(blink::mojom::FallbackFamilyAndStyle::New("", 0, 0, 0));\n}'),
         ],
     }
-    # Compare both complete files against the pinned blobs before writing either.
-    # Accept our exact patch on repeated builds, including CRLF checkouts.
+    apply_pinned_edits('DWrite fake', {
+        'content/test/dwrite_font_fake_sender_win.' + suffix: replacements
+        for suffix, replacements in edits.items()
+    })
+
+
+def apply_pinned_edits(label, edits):
+    """Validate every file in a patch against the pin before writing any of them."""
     updates = {}
-    for suffix, replacements in edits.items():
-        name = 'content/test/dwrite_font_fake_sender_win.' + suffix
+    for name, replacements in edits.items():
         path = SRC / name
         original = subprocess.check_output([GIT, 'cat-file', 'blob', REVISION + ':' + name], cwd=SRC)
         patched = original
         for before, after in replacements:
-            require(patched.count(before) == 1, 'Unexpected DWrite fake source: ' + name)
+            require(patched.count(before) == 1, f'Unexpected {label} source: {name}')
             patched = patched.replace(before, after)
         data = path.read_bytes()
         if b'\r\n' in data:
             original = original.replace(b'\n', b'\r\n')
             patched = patched.replace(b'\n', b'\r\n')
         if data != patched:
-            require(data == original, 'Unexpected DWrite fake edits: ' + name)
+            require(data == original, f'Unexpected {label} edits: {name}')
             updates[path] = patched
     for path, data in updates.items():
         path.write_bytes(data)
+
+
+def ensure_observer_policy():
+    # Supermium's base/observer_list.h takes a bool as its third argument.
+    # Dropping the argument would enable reentrancy by default.
+    apply_pinned_edits('ObserverList', {
+        'third_party/blink/renderer/platform/scheduler/public/frame_or_worker_scheduler.h': [
+            (b'base::ObserverListReentrancyPolicy::kDisallowReentrancy',
+             b'/*allow_reentrancy=*/false'),
+        ],
+    })
 
 
 def stage():
@@ -668,6 +684,7 @@ def main():
         stage()
         ensure_gfx_buildflags()
         ensure_dwrite_fake()
+        ensure_observer_policy()
         run([GN, 'gen', 'out/CE8', '--root-target=' + ROOT_TARGET,
              '--script-executable=' + sys.executable])
     if compiling:

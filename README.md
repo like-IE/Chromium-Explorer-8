@@ -37,7 +37,9 @@ Development has resumed. CE8 pairs a native Win32 shell with a pinned Supermium 
 
 1. `split` 的第 0 片先运行五组构建脚本测试，其他分片可同时准备环境。所有模式的 `build` 仍运行这五组测试。
 2. GN 生成后，从 `paint_vector_icon.obj` 的实际 Ninja 依赖中检查 Extensions 和 Widevine 两个生成头。Recorder 使用内核自带的 Node、Rollup WASM 和 Terser，先串行构建，再验证入口和 JavaScript 语法。失败时如已有输入，会在临时目录单独运行 Rollup 以记录退出码，原步骤仍然失败。
-3. 先编译 CE8 外壳、内核接入代码、图标和 DirectWrite 字体测试替身，并检查 x64 对象头。生成 GN 文件前，构建脚本会核对固定提交中的字体测试替身源码，补齐缺少的 Mojo 接口和回调，保留正式字体代理和协议。分片仅试编自己分到的对象，后续 Ninja 复用已有输出。汇总作业直接导入已校验的对象。其他源码、最终链接、打包和离线验收仍需通过。
+3. 先编译 CE8 外壳、内核接入代码、图标、DirectWrite 字体测试替身和 Blink 的 LayoutWorkletGlobalScope 绑定，并检查 x64 对象头。分片仅试编自己分到的对象，后续 Ninja 复用已有输出。汇总作业直接导入已校验的对象。其他源码、最终链接、打包和离线验收仍需通过。
+
+生成 GN 文件前，构建脚本会核对固定提交中的源码，补齐字体测试替身缺少的 Mojo 接口和回调，保留正式字体代理和协议。Blink 调度器的观察者列表改用该版本支持的布尔参数 `allow_reentrancy=false`，保留禁止重入和只通知已有观察者的设置。如果待修改的文件有其他改动，构建会停止并提示文件名。
 
 ### 进度上报
 
@@ -46,6 +48,7 @@ Development has resumed. CE8 pairs a native Win32 shell with a pinned Supermium 
 - 名为 **CE8 progress / objects-0 / shard** 的检查项表示第 0 片的 Ninja 编译。分片编号为 0 至 5。常规编译和汇总编译沿用 **CE8 Ninja progress**。
 - 脚本测试、下载组件、工具链准备、依赖同步、GN 生成和离线验收记录完成的子步骤。PE 读取器和打包按文件计数，归档与导入按对象计数。Recorder、优先试编、各片编译和最后编译各自记录 Ninja 任务数。公共依赖可能重复，不能把六片相加计算内核总进度。
 - 检查项区分提交、运行、重跑次数、作业和阶段，只发布固定标识、时间和数字。首次计数立即尝试上报，之后有变化时约每 30 秒更新一次，步骤退出时再尝试发送末次计数。检查项达到 100% 不代表整次构建成功。
+- 单次上报最多等 15 秒。连续失败时先等 60 秒，再以 120 秒为上限重试，恢复后按正常间隔上报最新计数。旧计数可能来自上报中断，需结合对应作业的步骤和 Ninja 时间戳判断编译进展。
 
 标准任务有[时间和资源限制](https://docs.github.com/en/actions/reference/limits)。组件测试会读取固定提交的内核版本和 PE 解析工具，使用模拟内核检查外壳启动。完整构建的验收以实际作业和测试结果为准。`split` 需要六个分片和 `build` 全部成功。所有模式都不上传浏览器、安装包或源码，也不发布版本。
 

@@ -32,8 +32,9 @@ class BuildTests(unittest.TestCase):
             build.main()
         self.assertEqual(events, ['sync', 'tools', 'deps'])
 
+    @patch.object(build, 'ensure_observer_policy')
     @patch.object(build, 'ensure_dwrite_fake')
-    def test_gen_adds_icon_headers_before_gn_once(self, _):
+    def test_gen_adds_icon_headers_before_gn_once(self, _fake, _observer):
         gfx = self.src / 'ui/gfx/BUILD.gn'
         gfx.parent.mkdir(parents=True)
         paint = b'    public_deps += [ "//cc/paint" ]'
@@ -117,7 +118,7 @@ class BuildTests(unittest.TestCase):
                     patch.object(build.subprocess, 'check_output', side_effect=read_blob), \
                     patch.multiple(build, configure=Mock(), verify_tree=Mock(), check_tools=Mock(),
                                    check_dependencies=Mock(), stage=Mock(), ensure_gfx_buildflags=Mock(),
-                                   run=Mock(side_effect=check_gen)):
+                                   ensure_observer_policy=Mock(), run=Mock(side_effect=check_gen)):
                 build.main()
                 with patch.object(Path, 'write_bytes', side_effect=AssertionError('redundant write')):
                     build.main()
@@ -142,6 +143,46 @@ class BuildTests(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, 'Unexpected DWrite fake'):
                     build.ensure_dwrite_fake()
                 self.assertEqual([header.read_bytes(), source.read_bytes()], original)
+
+    def test_blink_disallows_reentrancy_before_gn_and_keeps_existing_only(self):
+        name = 'third_party/blink/renderer/platform/scheduler/public/frame_or_worker_scheduler.h'
+        header = self.src / name
+        header.parent.mkdir(parents=True)
+        original = (b'base::ObserverList<LifecycleObserverHandle,\n'
+                    b'    /*check_empty=*/false,\n'
+                    b'    base::ObserverListReentrancyPolicy::kDisallowReentrancy>\n'
+                    b'    lifecycle_observers_{base::ObserverListPolicy::EXISTING_ONLY};\n')
+        expected = original.replace(b'base::ObserverListReentrancyPolicy::kDisallowReentrancy',
+                                    b'/*allow_reentrancy=*/false')
+        for nl in (b'\n', b'\r\n'):
+            def check_gen(cmd):
+                self.assertEqual(cmd[:2], [build.GN, 'gen'])
+                self.assertEqual(header.read_bytes(), expected.replace(b'\n', nl))
+
+            header.write_bytes(original.replace(b'\n', nl))
+            with self.subTest(newline=nl), patch.object(sys, 'argv', ['build.py', 'gen']), \
+                    patch.object(build.subprocess, 'check_output', return_value=original) as read, \
+                    patch.multiple(build, configure=Mock(), verify_tree=Mock(), check_tools=Mock(),
+                                   check_dependencies=Mock(), stage=Mock(), ensure_gfx_buildflags=Mock(),
+                                   ensure_dwrite_fake=Mock(), run=Mock(side_effect=check_gen)):
+                build.main()
+                read.assert_called_once_with([build.GIT, 'cat-file', 'blob', build.REVISION + ':' + name],
+                                             cwd=self.src)
+                with patch.object(Path, 'write_bytes', side_effect=AssertionError('redundant write')):
+                    build.main()
+                self.assertEqual(build.run.call_count, 2)
+
+    def test_observer_policy_refuses_drift_or_ambiguous_policy(self):
+        path = self.src / 'third_party/blink/renderer/platform/scheduler/public/frame_or_worker_scheduler.h'
+        path.parent.mkdir(parents=True)
+        original = b'base::ObserverListReentrancyPolicy::kDisallowReentrancy>\n'
+        for blob, data in ((original, original + b'// local\n'), (original * 2, original * 2),
+                           (b'other', b'other'), (original, b'/*allow_reentrancy=*/true>\n')):
+            path.write_bytes(data)
+            with patch.object(build.subprocess, 'check_output', return_value=blob), \
+                    self.assertRaisesRegex(SystemExit, 'Unexpected ObserverList'):
+                build.ensure_observer_policy()
+            self.assertEqual(path.read_bytes(), data)
 
     def test_compile_only_uses_checked_graph_and_propagates_job_count(self):
         self.out.mkdir(parents=True)
@@ -171,6 +212,7 @@ class BuildTests(unittest.TestCase):
     @patch.object(build, 'stage')
     @patch.object(build, 'ensure_gfx_buildflags')
     @patch.object(build, 'ensure_dwrite_fake')
+    @patch.object(build, 'ensure_observer_policy')
     @patch.object(build, 'stage_abdm')
     @patch.object(build, 'stage_notices')
     def test_job_limits(self, *_):

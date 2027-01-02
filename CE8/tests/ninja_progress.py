@@ -92,8 +92,28 @@ class ReporterTests(unittest.TestCase):
         self.assertEqual(code, 17)
         self.assertEqual(output.getvalue(), b'raw\xff\nCE8-NINJA [8/10] LINK\r\nlast')
         self.assertEqual(check.send.call_args.args[0][3:], (8, 10))
-        self.assertIn('progress unavailable', messages.getvalue())
+        self.assertIn('progress unavailable (timeout)', messages.getvalue())
         self.assertFalse(reporter.worker.is_alive())
+
+    def test_transient_errors_back_off_then_report_only_the_newest_count(self):
+        check = Mock()
+        check.send.side_effect = [OSError('private diagnostic')] * 3 + [None, None]
+        reporter = progress.Reporter(check)
+        reporter.observe(line(1), 100)
+        delays = []
+
+        def advance(delay):
+            delays.append(delay)
+            reporter.observe(line(1 + len(delays)), 100 + sum(delays))
+            if len(delays) == 4:
+                reporter.stop.set()
+
+        with patch.object(reporter.stop, 'wait', side_effect=advance), redirect_stdout(StringIO()) as log:
+            reporter.report()
+        self.assertEqual(delays, [60, 120, 120, 30])
+        self.assertEqual([call.args[0][3] for call in check.send.call_args_list], [1, 2, 3, 4, 5])
+        self.assertEqual(log.getvalue().count('progress unavailable (request failed)'), 1)
+        self.assertNotIn('private diagnostic', log.getvalue())
 
     def test_disabled_reporting_keeps_build_output(self):
         output = BytesIO()
@@ -158,7 +178,8 @@ class CheckTests(unittest.TestCase):
                                            method, endpoint, '--input', '-', '--jq', '.id'])
             self.assertNotIn(b'fixture', call.kwargs['input'])
             self.assertIs(call.kwargs['stderr'], subprocess.DEVNULL)
-            self.assertLessEqual(call.kwargs['timeout'], 5)
+            self.assertEqual(call.kwargs['timeout'], progress.REQUEST_TIMEOUT)
+            self.assertLess(call.kwargs['timeout'], progress.INTERVAL)
         self.assertEqual(json.loads(first.kwargs['input']), {
             'name': 'CE8 Ninja progress', 'head_sha': 'a' * 40,
             'external_id': 'ce8-ninja:72:2', 'conclusion': 'neutral',

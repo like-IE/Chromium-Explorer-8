@@ -194,7 +194,9 @@ class ShardTests(unittest.TestCase):
     def test_probes_use_original_ninja_edges_once_only_on_their_own_shard(self):
         root = self.out / 'obj/ce8'
         root.mkdir(parents=True)
-        targets = [ci.GFX_OBJECT, 'obj/content/test/test_support/dwrite_font_fake_sender_win.obj']
+        targets = [ci.GFX_OBJECT, 'obj/content/test/test_support/dwrite_font_fake_sender_win.obj',
+                   'obj/third_party/blink/renderer/bindings/core/v8/v8/v8_layout_worklet_global_scope.obj']
+        self.assertEqual(shards.shard_index(targets[-1]), 0)
         for name in ('ce8_engine', 'cexplore'):
             names = [f'obj/ce8/{name}/source{i}.obj' for i in range(20)]
             targets.extend(names)

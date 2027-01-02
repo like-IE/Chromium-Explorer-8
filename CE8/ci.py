@@ -168,6 +168,8 @@ def build_step(*args):
 
 GFX_OBJECT = 'obj/ui/gfx/gfx/paint_vector_icon.obj'
 DWRITE_FAKE_OBJECT = 'obj/content/test/test_support/dwrite_font_fake_sender_win.obj'
+BLINK_LAYOUT_OBJECT = ('obj/third_party/blink/renderer/bindings/core/v8/v8/'
+                       'v8_layout_worklet_global_scope.obj')
 
 
 def check_gfx_dependencies():
@@ -244,7 +246,7 @@ def compile_probe():
     """Compile our integration code and previous failures first, in place."""
     engine.configure()
     engine.verify_tree()
-    objects = {GFX_OBJECT, DWRITE_FAKE_OBJECT}
+    objects = {GFX_OBJECT, DWRITE_FAKE_OBJECT, BLINK_LAYOUT_OBJECT}
     for name in ('ce8_engine', 'cexplore'):
         graph = (engine.OUT / 'obj/ce8' / (name + '.ninja')).read_bytes()
         found = {m[1].decode('ascii') for m in shards.EDGE.finditer(graph)
